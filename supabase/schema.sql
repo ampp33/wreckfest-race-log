@@ -1089,6 +1089,11 @@ drop function if exists wf1.insert_race_with_api_key_wf1(
     text, text, text, text, integer, integer, integer, integer,
     integer, integer, integer, integer, text, integer, jsonb, jsonb, jsonb, integer, text, text, jsonb
 );
+-- Drop the pre-replay version (22 params).
+drop function if exists wf1.insert_race_with_api_key_wf1(
+    text, text, text, text, integer, integer, integer, integer,
+    integer, integer, integer, integer, text, integer, jsonb, jsonb, jsonb, integer, text, text, jsonb, text
+);
 
 create or replace function wf1.insert_race_with_api_key_wf1(
     api_key            text,
@@ -1112,7 +1117,8 @@ create or replace function wf1.insert_race_with_api_key_wf1(
     server_name        text default null,
     plugin_version     text default null,
     parts              jsonb default null,
-    game_mode          text default null
+    game_mode          text default null,
+    replay             text default null   -- base64 of the gzipped replay JSON
 )
 returns json
 language plpgsql
@@ -1128,6 +1134,7 @@ declare
     v_tuning             integer;
     v_race_id            uuid;
     v_lap_count          integer;
+    v_replay             bytea;
 begin
     v_key_hash := encode(sha256(api_key::bytea), 'hex');
 
@@ -1189,6 +1196,21 @@ begin
         return json_build_object('success', false, 'error', 'game_mode must be at most 32 characters');
     end if;
 
+    if replay is not null and replay <> '' then
+        begin
+            v_replay := decode(replay, 'base64');
+        exception when others then
+            return json_build_object('success', false, 'error', 'replay must be base64');
+        end;
+        -- gzip only (magic bytes 1f 8b): R2 serves it as Content-Encoding: gzip, which browsers unpack
+        if length(v_replay) < 18 or substring(v_replay from 1 for 2) <> '\x1f8b'::bytea then
+            return json_build_object('success', false, 'error', 'replay must be gzip data');
+        end if;
+        if length(v_replay) > 2 * 1024 * 1024 then
+            return json_build_object('success', false, 'error', 'replay must be at most 2 MB');
+        end if;
+    end if;
+
     -- Fall back to the length of the lap array when lap_count isn't sent.
     v_lap_count := coalesce(lap_count, jsonb_array_length(lap_times_ms));
 
@@ -1247,6 +1269,10 @@ begin
 
     insert into wf1.races_private (race_id, user_id, notes, api_key_id, plugin_version)
     values (v_race_id, v_user_id, nullif(notes, ''), v_key_id, nullif(plugin_version, ''));
+
+    if v_replay is not null then
+        insert into wf1.replays (race_id, raw, size_bytes) values (v_race_id, v_replay, length(v_replay));
+    end if;
 
     return json_build_object('success', true, 'race_id', v_race_id);
 end;
@@ -1969,6 +1995,66 @@ end;
 $$;
 
 -- =====================================================================
+-- Race replays: the plugin's per-second telemetry for a race (see
+-- docs/external-api.md, `replay`). Uploaded gzipped into `raw` as
+-- 'pending'; the move-replays Edge Function (supabase/functions) copies it
+-- to the public Cloudflare R2 bucket, sets storage_url, marks it 'stored'
+-- and clears raw, so the database only holds a replay for a few seconds.
+-- The site reads replays straight from R2 at storage_url.
+-- =====================================================================
+
+create table if not exists wf1.replays (
+    race_id     uuid primary key references wf1.races(id) on delete cascade,
+    raw         bytea,                       -- gzipped replay JSON while pending; null once stored
+    status      text not null default 'pending' check (status in ('pending', 'stored')),
+    storage_url text,                        -- public R2 URL once stored
+    size_bytes  integer not null,            -- gzipped size
+    attempts    integer not null default 0,  -- failed moves; the mover gives up after 5
+    last_error  text,
+    created_at  timestamptz not null default now(),
+    stored_at   timestamptz
+);
+-- the mover's lookup: only the few rows still waiting
+create index if not exists replays_pending_idx on wf1.replays (created_at) where status = 'pending';
+
+-- Readable wherever its race is (the races policy applies inside the
+-- subquery, so opted-out drivers' replays stay hidden). Only the service
+-- role writes; raw is never readable through the API (column grants at the
+-- end of this file).
+alter table wf1.replays enable row level security;
+drop policy if exists "replays select where race visible" on wf1.replays;
+create policy "replays select where race visible" on wf1.replays
+    for select using (exists (select 1 from wf1.races r where r.id = race_id));
+
+-- pg_cron runs this every 10 seconds; it only calls the Edge Function when
+-- something is waiting, so idle time costs no function invocations. Needs
+-- the project URL in Vault once:
+--   select vault.create_secret('https://<project-ref>.supabase.co', 'project_url');
+create extension if not exists pg_cron;
+create extension if not exists pg_net with schema extensions;
+
+create or replace function wf1.run_replay_mover()
+returns void
+language plpgsql
+security definer set search_path = wf1
+as $$
+begin
+    if exists (select 1 from wf1.replays where status = 'pending' and attempts < 5) then
+        perform net.http_post(
+            url := (select decrypted_secret from vault.decrypted_secrets where name = 'project_url')
+                   || '/functions/v1/move-replays',
+            body := '{}'::jsonb,
+            timeout_milliseconds := 30000
+        );
+    end if;
+end;
+$$;
+revoke execute on function wf1.run_replay_mover() from public, anon, authenticated;
+
+-- named, so re-running this file updates the job instead of adding another
+select cron.schedule('move-replays', '10 seconds', 'select wf1.run_replay_mover()');
+
+-- =====================================================================
 -- Schema-level grants: `public` gets these from Supabase's project
 -- defaults, but `wf1` is a custom schema and needs them explicitly. RLS
 -- policies (above) still govern row-level access on top of this — these
@@ -1989,3 +2075,9 @@ grant update (display_name, is_public) on wf1.profiles to authenticated;
 -- Likewise a recipient may only stamp read_at on their own notification rows.
 revoke update on wf1.notification_recipients from anon, authenticated;
 grant update (read_at) on wf1.notification_recipients to authenticated;
+
+-- Replays: anyone may see that a visible race has one and where it lives,
+-- never the raw upload, and nobody but the service role (the mover) writes.
+revoke all on wf1.replays from anon, authenticated;
+grant select (race_id, status, storage_url, size_bytes, created_at, stored_at) on wf1.replays to anon, authenticated;
+grant select, update on wf1.replays to service_role;

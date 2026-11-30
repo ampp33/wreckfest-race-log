@@ -9,13 +9,15 @@ import { supabase } from './supabase.js'
 const RACE_COLUMNS =
   'id, user_id, datetime, track_variation_id, vehicle_id, tuning, assists, place, lap_time_ms, total_time_ms, performance_index, vehicle_weight_kg, server_name, parts, lap_count, lap_times_ms, results_roster, created_at, source'
 const PRIVATE_EMBED = 'races_private(notes, api_key_id, api_key:api_keys(name))'
-const SELECT = `${RACE_COLUMNS}, ${PRIVATE_EMBED}`
+// the race's telemetry replay, null when it has none (see wf1.replays); shown once status is 'stored'
+const REPLAY_EMBED = 'replay:replays(status, storage_url)'
+const SELECT = `${RACE_COLUMNS}, ${PRIVATE_EMBED}, ${REPLAY_EMBED}`
 // grabs the small race row records instead of ALL that data including the roster.
 // The first_* probes only say whether splits/a roster exist; first_roster_entry
 // is just the first entry's position (every entry has one), not the ~700-byte entry.
 const LIST_SELECT =
   'id, user_id, datetime, track_variation_id, vehicle_id, tuning, assists, place, lap_time_ms, total_time_ms, performance_index, vehicle_weight_kg, server_name, parts, lap_count, created_at, source, ' +
-  `first_lap_ms:lap_times_ms->0, first_roster_entry:results_roster->0->position, ${PRIVATE_EMBED}`
+  `first_lap_ms:lap_times_ms->0, first_roster_entry:results_roster->0->position, ${PRIVATE_EMBED}, ${REPLAY_EMBED}`
 
 function flattenRace({ races_private: priv, ...race }) {
   return {

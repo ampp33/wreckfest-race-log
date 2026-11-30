@@ -98,13 +98,6 @@ malformed `d`, fewer than two points — rather than half-installing it. Reports
 how many closed loops, open lines and multi-stroke entries it installed, and
 how many variations will fall back to bitmap artwork.
 
-## `tools/race-replay/` — telemetry replay prototype
-
-A standalone HTML page (no build) that replays a race recorded by the plugin's
-experimental 1 Hz telemetry collector: 3D track map, live timing, speed and
-wheel-slip charts, lap times. Not wired into the app; it's a prototype to fold
-into the site later. See [`tools/race-replay/README.md`](../tools/race-replay/README.md).
-
 ## `tools/font-to-css.mjs`
 
 Unrelated to tracks.

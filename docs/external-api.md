@@ -62,6 +62,34 @@ convention — field names must exactly match the SQL parameter names):
 | `server_name`        | string  | no       | Name of the online server the race was run on, exactly as the game reports it — **including** Wreckfest's color codes (`^` followed by one character, e.g. `^2`, `^:`), so the site can strip them or render the colors. Omit it for offline races. At most 256 characters; an empty string is stored as `null`. |
 | `plugin_version`     | string  | no       | Version of the companion plugin making the call (e.g. `"1.4.0"`). Stored privately with the race so we can track which plugin versions users are running, and trace bad or missing data back to the plugin release that sent it. Plugins should always send it. At most 64 characters; an empty string is stored as `null`. |
 | `parts`              | object  | no       | Engine and armor upgrades on the calling player's car, as a single JSON object — see shape below. Stored verbatim as `jsonb`. The same object may also appear in that player's `results_roster` entry. |
+| `replay`             | string  | no       | The race's per-second telemetry for the replay viewer: the replay JSON (below), **gzipped, then base64-encoded**. At most 2 MB gzipped. Stored briefly, then moved to public storage and shown as a camera link on the race. Omit it if the race wasn't recorded. |
+
+#### `replay` file shape (version 1)
+
+About one sample a second for every racer, timed by the race clock. Racers are in the **same order as
+`results_roster`** (finishing order), so `racers[i]` is `results_roster[i]`; names, cars and the track come
+from the race, not the file. A racer with no data in a sample has `null` at that index in every array.
+
+```json
+{"version": 1, "t_ms": [336, 1344, 2336], "racers": [
+  {"x": [2870, 2871, 2872], "y": [-11, -11, -11], "z": [892, 893, 899], "kmh": [100, 104, 108],
+   "gear": [3, 3, 3], "pos": [2, 2, 2], "slip": [[1, 1, 6, 5], [0, 1, 4, 4], [0, 0, 3, 2]],
+   "laps_ms": [66418, 62492, 62343]}]}
+```
+
+| Field | Notes |
+|---|---|
+| `version` | Layout of this file, currently `1`. The site checks it before reading the rest. |
+| `t_ms` | Race clock (ms since the green light) at each sample. Each sample's lap and time into the lap are rebuilt from it and `laps_ms`. |
+| `x`, `y`, `z` | Position in decimetres, the game's left-handed coordinates (y up). |
+| `kmh`, `gear`, `pos` | Speed (km/h, rounded), gear (-1 reverse, 0 neutral), live race position. |
+| `slip` | Per wheel FL, FR, RL, RR: absolute slip in whole percent (0 gripping, 100 sliding). |
+| `laps_ms` | Completed lap times in order, from line crossings seen while recording. |
+
+Change the layout → bump `version`, and teach the site's reader (`fromStored` in
+`src/utils/raceReplay.js`) the new version before plugins send it.
+
+**Invalid `replay`:** `replay must be base64`, `replay must be gzip data`, or `replay must be at most 2 MB`.
 
 #### `results_roster` entry shape
 
