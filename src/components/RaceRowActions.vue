@@ -31,6 +31,16 @@
     >
       <span class="w-4 h-4 inline-block" v-html="openIcon"></span>
     </router-link>
+    <router-link
+      v-if="replayTo"
+      :to="replayTo"
+      class="min-h-[44px] min-w-[36px] flex items-center justify-center text-brand-muted dark:text-brand-muted-dark hover:text-brand-accent dark:hover:text-brand-accent-dark"
+      title="Watch replay"
+      aria-label="Watch replay"
+      @click.stop
+    >
+      <span class="w-4 h-4 inline-block" v-html="cameraIcon"></span>
+    </router-link>
     <button
       v-if="showExpand"
       type="button"
@@ -49,6 +59,7 @@ import trashIcon from '../assets/icons/trash.svg?raw'
 import expandIcon from '../assets/icons/expand.svg?raw'
 import collapseIcon from '../assets/icons/collapse.svg?raw'
 import openIcon from '../assets/icons/open.svg?raw'
+import cameraIcon from '../assets/icons/camera.svg?raw'
 
 export default {
   name: 'RaceRowActions',
@@ -62,11 +73,13 @@ export default {
     // false on someone else's race: only the expand toggle is shown.
     editable: { type: Boolean, default: true },
     // The race's own page, e.g. /race/<raceId>; no link when unset.
-    to: { type: String, default: null }
+    to: { type: String, default: null },
+    // The race's replay page, e.g. /replay/<raceId>; no link when unset.
+    replayTo: { type: String, default: null }
   },
   emits: ['toggle-expand', 'edit', 'delete'],
   data() {
-    return { editIcon, trashIcon, expandIcon, collapseIcon, openIcon }
+    return { editIcon, trashIcon, expandIcon, collapseIcon, openIcon, cameraIcon }
   }
 }
 </script>

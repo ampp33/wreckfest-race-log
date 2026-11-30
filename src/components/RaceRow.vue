@@ -73,6 +73,7 @@
       <RaceRowActions
         vertical
         :to="`/race/${race.id}`"
+        :replay-to="race.replay?.status === 'stored' ? `/replay/${race.id}` : null"
         :show-expand="!!(race.notes || race.server_name || hasLapTimes || hasRoster)"
         :expanded="expanded"
         @toggle-expand="toggleExpanded"
@@ -157,6 +158,7 @@
     <td class="py-2 pr-3 text-right whitespace-nowrap">
       <RaceRowActions
         :to="`/race/${race.id}`"
+        :replay-to="race.replay?.status === 'stored' ? `/replay/${race.id}` : null"
         :show-expand="!!(race.notes || race.server_name || hasLapTimes || hasRoster)"
         :expanded="expanded"
         @toggle-expand="toggleExpanded"

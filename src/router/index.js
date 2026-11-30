@@ -23,6 +23,7 @@ const NotificationsPage = () => import('../pages/NotificationsPage.vue')
 const AdminNotificationsPage = () => import('../pages/AdminNotificationsPage.vue')
 const LeaderboardPage = () => import('../pages/LeaderboardPage.vue')
 const CommunityStatsPage = () => import('../pages/CommunityStatsPage.vue')
+const RaceReplayPage = () => import('../pages/RaceReplayPage.vue')
 
 // A driver's pages live under their user id: /<userId>/races, etc. The
 // param only matches a UUID, so it can never shadow a top-level route like
@@ -56,6 +57,8 @@ const routes = [
   { path: '/notifications', name: 'notifications', component: NotificationsPage },
   // A race id is unique, so its page needs no driver prefix; the race says whose it is.
   { path: '/race/:raceId', name: 'race', component: RacePage, meta: { public: true } },
+  // Telemetry replay: /replay/<raceId> loads that race's stored replay; bare /replay takes a dropped .json.
+  { path: '/replay/:raceId?', name: 'replay', component: RaceReplayPage, meta: { public: true } },
 
   // Community: every public driver's races. Same components as a driver's
   // pages, switched into community mode by meta.scope.

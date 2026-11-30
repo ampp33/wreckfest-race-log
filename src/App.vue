@@ -14,13 +14,13 @@
       <router-view v-else />
     </main>
 
-    <AppFooter v-if="!isLoginRoute && !isHomeRoute" />
+    <AppFooter v-if="!isLoginRoute && !isHomeRoute && !isReplayRoute" />
 
     <QuickAddModal v-if="auth.isAuthenticated" />
     <TrackSearchModal />
     <PrepRaceModal />
     <FeedbackModal v-if="auth.isAuthenticated" />
-    <FloatingQuickAddButton v-if="auth.isAuthenticated && !isLoginRoute" />
+    <FloatingQuickAddButton v-if="auth.isAuthenticated && !isLoginRoute && !isReplayRoute" />
     <ToastContainer />
     <NavIntroOverlay v-if="auth.ready && auth.isAuthenticated && showNavBar" />
   </div>
@@ -59,6 +59,10 @@ export default {
     },
     isHomeRoute() {
       return this.$route && this.$route.name === 'home'
+    },
+    // The replay fills the window below the nav, so no footer or floating button over it.
+    isReplayRoute() {
+      return this.$route && this.$route.name === 'replay'
     },
     // Every page but sign-in gets the real nav, signed in or not.
     showNavBar() {

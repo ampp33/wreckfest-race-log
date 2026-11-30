@@ -6,7 +6,6 @@ dist
 .vscode
 .idea
 .claude
-sidecar
 
 # local design references (images, not source)
 references/
@@ -16,3 +15,6 @@ public/line-editor.html
 dist-editor.html
 
 supabase/
+# local telemetry/replay dev tools (collector, slimmer, prototype viewer); not part of the site
+/tools/race-replay/
+/tools/telemetry/
