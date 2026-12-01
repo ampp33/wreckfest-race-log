@@ -3,7 +3,7 @@
 //
 // createReplayMap(canvas, { view, onHover }):
 //   view()  -> what to draw, read fresh on every draw: { race, t, focus, compare, traceMode, greyLines, scaleMax,
-//              hiddenLines, labelled, showLabels, hover, elevation, area: { cx, cy, w, h } }.
+//              hiddenLines, labelled, showLabels, hover, elevation, fmtSpeed (km/h -> text), area: { cx, cy, w, h } }.
 //              Because draw() reads it, wrapping draw() in a Vue watchEffect redraws whenever any of it changes.
 //   onHover(hit, x, y) -> called with { ri, tt } (racer index, exact time) under the pointer, or null.
 // Colours come from the canvas's CSS custom properties (--s1, --ramp-lo, ...), so the page's tokens rule.
@@ -87,22 +87,34 @@ export function createReplayMap(canvas, { view, onHover }) {
   }
 
   // With grey lines hidden, their wide dark border is still drawn under a racer's current lap, so it stands out.
-  function drawLapBorder(v, ri) {
-    const R = v.race.racers[ri], onLap = currentLapTest(v, R)
+  function lapPath(v, ri) {
+    const onLap = currentLapTest(v, v.race.racers[ri])
     path(screenCurves[ri].map((p, j) => ((j > 0 && onLap(Math.floor((j - 1) / SUB))) || onLap(Math.floor(j / SUB)) ? p : null)))
+  }
+
+  function drawLapBorder(v, ri) {
+    lapPath(v, ri)
     ctx.strokeStyle = token('--grid')
-    ctx.lineWidth = 12
+    ctx.lineWidth = 14
     ctx.stroke()
   }
 
-  // A racer's current lap (at the replay time), coloured by slip or speed on the fixed scale.
-  function drawTrace(v, ri, lo, hi, alpha) {
+  // A racer's current lap (at the replay time), coloured by slip or speed on the fixed scale, on a
+  // background-coloured casing with a soft shadow (map-route style) so it lifts off the track.
+  function drawTrace(v, ri, lo, hi, width) {
     const R = v.race.racers[ri], pts = screenCurves[ri], rows = R.rows
     const vals = rows.map(r => r && (v.traceMode === 'slip' ? maxSlip(r) : r.speed_kmh))
     const onLap = currentLapTest(v, R)
-    ctx.lineWidth = 4.5
-    ctx.globalAlpha = alpha
-    ctx.lineCap = 'butt'   // round caps overlap on the short segments and show as beads on a see-through line
+    lapPath(v, ri)
+    ctx.save()
+    ctx.shadowColor = 'rgba(0, 0, 0, .35)'
+    ctx.shadowBlur = 8
+    ctx.shadowOffsetY = 2
+    ctx.strokeStyle = token('--bg')
+    ctx.lineWidth = width + 3
+    ctx.stroke()
+    ctx.restore()
+    ctx.lineWidth = width
     for (let j = 1; j < pts.length; j++) {
       if (!pts[j - 1] || !pts[j]) continue
       const i = Math.floor((j - 1) / SUB)
@@ -114,15 +126,13 @@ export function createReplayMap(canvas, { view, onHover }) {
       ctx.lineTo(...pts[j])
       ctx.stroke()
     }
-    ctx.globalAlpha = 1
-    ctx.lineCap = 'round'
   }
 
   function drawCar(v, R, colors) {
     const r = at(v.race, R, v.t)
     if (!hasPos(r)) return
     const role = R.slot === v.focus ? '--s1' : R.slot === v.compare ? '--s2' : '--other'
-    const rad = role === '--other' ? 8 : 10
+    const rad = role === '--other' ? 11 : 14
     const p = project(r.x, r.y, r.z)
     if (!p) return
     const [x, y] = p
@@ -134,7 +144,7 @@ export function createReplayMap(canvas, { view, onHover }) {
     ctx.lineWidth = 2
     ctx.stroke()
     ctx.fillStyle = token(role.replace('--', '--on-'))   // number colour that reads on that dot, per theme
-    ctx.font = `700 ${rad + 2}px ${colors.font}`
+    ctx.font = `700 ${rad + 3}px ${colors.font}`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     ctx.fillText(r.position, x, y + 1)
@@ -150,10 +160,9 @@ export function createReplayMap(canvas, { view, onHover }) {
       ctx.fillStyle = color
       ctx.fillText(text, lx, ly)
     }
-    const kmh = r.speed_kmh == null ? '—' : Math.round(r.speed_kmh)
     const slip = s == null ? '—' : Math.round(s * 100) + '%'
     tag(R.name, y - rad, `700 14px ${colors.font}`, colors.fg)
-    tag(`${kmh} km/h · G${gearTxt(r.gear)} · ${slip} slip`, y - rad + 16, `500 12.5px ${colors.font}`, colors.muted)
+    tag(`${r.speed_kmh == null ? '—' : v.fmtSpeed(r.speed_kmh)} · G${gearTxt(r.gear)} · ${slip} slip`, y - rad + 16, `500 12.5px ${colors.font}`, colors.muted)
   }
 
   function draw() {
@@ -185,18 +194,18 @@ export function createReplayMap(canvas, { view, onHover }) {
     ctx.setLineDash([])
 
     // every shown racer's line, faint: together they draw the track (unless grey lines are switched off)
-    for (const [color, width] of v.greyLines ? [[token('--grid'), 12], [token('--other'), 1]] : []) {
+    for (const [color, width] of v.greyLines ? [[token('--grid'), 14], [token('--other'), 2.5]] : []) {
       ctx.strokeStyle = color
       ctx.lineWidth = width
       screenCurves.forEach((pts, ri) => { if (shown(racers[ri])) { path(pts); ctx.stroke() } })
     }
 
-    // compare first (solid), then focus on top, see-through so the compare line shows where they overlap
+    // compare first and wider, then focus on top and narrower, so the compare line still rims the focus where they overlap
     const ci = racers.findIndex(R => R.slot === v.compare), fi = racers.findIndex(R => R.slot === v.focus)
     // borders first (when grey lines are hidden), so neither racer's border covers the other's coloured line
     if (!v.greyLines) [ci, fi].forEach(ri => { if (ri >= 0 && shown(racers[ri])) drawLapBorder(v, ri) })
-    if (ci >= 0 && shown(racers[ci])) drawTrace(v, ci, token('--ramp2-lo'), token('--ramp2-hi'), 1)
-    if (fi >= 0 && shown(racers[fi])) drawTrace(v, fi, token('--ramp-lo'), token('--ramp-hi'), 0.7)
+    if (ci >= 0 && shown(racers[ci])) drawTrace(v, ci, token('--ramp2-lo'), token('--ramp2-hi'), 8)
+    if (fi >= 0 && shown(racers[fi])) drawTrace(v, fi, token('--ramp-lo'), token('--ramp-hi'), 6)
 
     // hovered moment: a ring where that racer was then
     if (v.hover) {
@@ -294,8 +303,7 @@ export function createReplayMap(canvas, { view, onHover }) {
   }, { passive: false })
   canvas.addEventListener('keydown', e => {
     const keys = {
-      ArrowLeft: () => { cam.yaw += 0.1 },
-      ArrowRight: () => { cam.yaw -= 0.1 },
+      // Left / Right are the page's 10 s skip
       ArrowUp: () => { cam.pitch = clampPitch(cam.pitch + 0.08) },
       ArrowDown: () => { cam.pitch = clampPitch(cam.pitch - 0.08) },
       '+': () => zoomBy(1.3),

@@ -1,13 +1,15 @@
 <template>
   <!-- Theater-style race replay: the 3D map (utils/replayMap.js, a canvas) fills the box below the nav; timing,
        options, lap times and the playback/charts bar float over it as see-through panels. Races come from a
-       dropped or opened collector .json for now (utils/raceReplay.js turns it into time series). -->
+       dropped collector .json for now (utils/raceReplay.js turns it into time series). -->
   <div ref="root" class="replay" :style="rootStyle">
     <canvas id="map" ref="canvas" tabindex="0" role="img"
-            aria-label="3D track map with racer positions. Drag to rotate, shift-drag to pan, scroll to zoom, arrow keys rotate, plus and minus zoom."></canvas>
+            aria-label="3D track map with racer positions. Drag to rotate, shift-drag to pan, scroll to zoom, up and down arrows tilt, left and right arrows skip 10 seconds, plus and minus zoom."></canvas>
     <div v-if="!race && !route.params.raceId" class="empty" :style="{ top: `${barH}px`, bottom: `${botH}px` }">
-      <strong>Drop a race_*.json here, or use Open race JSON</strong>
+      <strong>Drop a race_*.json here</strong>
     </div>
+
+    <div v-if="info" class="tip infotip" role="tooltip" :style="info.style" v-html="info.text"></div>
 
     <!-- hover card for the map -->
     <div v-if="card" id="maptip" class="tip cartip" :style="card.style">
@@ -33,7 +35,6 @@
           <span class="num" style="width:34px">{{ opacity }}%</span>
         </label>
         <span id="loadmsg" :class="{ err: loadError }">{{ loadError || loadMsg }}</span>
-        <label class="filebtn">Open race JSON<input id="file" type="file" accept=".json,application/json" @change="openFile($event.target.files[0])"></label>
       </div>
     </header>
 
@@ -46,7 +47,7 @@
       <table id="timing">
         <thead>
           <tr>
-            <th>P</th><th>Driver</th><th class="n">Lap</th><th class="n">In lap</th><th class="n">Last</th><th class="n">km/h</th><th class="n">G</th>
+            <th>P</th><th>Driver</th><th class="n">Lap</th><th class="n">In lap</th><th class="n">Last</th><th class="n">{{ speedUnit }}</th><th class="n">G</th>
             <th title="Wheel slip: fronts on top, rears below">Grip</th>
             <th class="c" title="Show this racer's line on the map">
               <label class="colall"><input id="allLines" type="checkbox" :checked="racers.length > 0 && linesOn === racers.length"
@@ -66,7 +67,7 @@
             <td class="n">{{ r.lap }}</td>
             <td class="n">{{ fmtMs(r.lap_time_ms) }}</td>
             <td class="n">{{ fmtMs(r.last_lap_ms) }}</td>
-            <td class="n">{{ r.speed_kmh == null ? '—' : Math.round(r.speed_kmh) }}</td>
+            <td class="n">{{ r.speed_kmh == null ? '—' : spd(r.speed_kmh) }}</td>
             <td class="n gear">{{ gearTxt(r.gear) }}</td>
             <td><span class="wheels" :title="slipTitle(r.slip)"><i v-for="(bg, w) in wheels(r.slip)" :key="w" :style="{ background: bg }"></i></span></td>
             <td class="c" @click.stop><input type="checkbox" :checked="!hiddenLines.has(R.slot)" :aria-label="`Show ${R.name}'s line on the map`"
@@ -86,48 +87,57 @@
         <button aria-label="Hide options" @click="vis.options = false">×</button>
       </div>
       <div class="stack">
-        <label class="field"><span class="ov"><span class="key" style="background:var(--s1)"></span>Focus</span>
+        <label class="field"><span class="ov"><span class="key" style="background:var(--s1)"></span>Focus<InfoTip :text="HELP.focus" /></span>
           <select id="focus" :value="focus ?? ''" @change="setFocus(+$event.target.value)">
             <option v-for="R in racers" :key="R.slot" :value="R.slot">{{ R.name }}</option>
           </select>
         </label>
-        <label class="field"><span class="ov"><span class="key" style="background:var(--s2)"></span>Compare</span>
+        <label class="field"><span class="ov"><span class="key" style="background:var(--s2)"></span>Compare<InfoTip :text="HELP.compare" /></span>
           <select id="compare" :value="compare ?? ''" @change="setCompare($event.target.value === '' ? null : +$event.target.value)">
             <option value="">None</option>
             <option v-for="R in racers" :key="R.slot" :value="R.slot">{{ R.name }}</option>
           </select>
         </label>
-        <div class="field"><span class="ov">Camera</span>
-          <div id="cammode" class="grid3" role="group" aria-label="Camera mode">
-            <button v-for="[v, l] in CAMERAS" :key="v" :class="{ on: camMode === v }" @click="setCamera(v)">{{ l }}</button>
+        <div class="legend">
+          <span class="ov">Units<InfoTip :text="HELP.units" /></span>
+          <div id="units" class="grid2" role="group" aria-label="Units">
+            <button v-for="[v, l] in UNITS" :key="v" :class="{ on: units === v }" @click="units = v">{{ l }}</button>
           </div>
         </div>
-        <div class="field"><span class="ov">Colour lines by</span>
-          <div id="tracemode" class="grid2" role="group" aria-label="Colour lines by">
-            <button v-for="[v, l] in TRACES" :key="v" :class="{ on: traceMode === v }" @click="traceMode = v">{{ l }}</button>
+        <div class="legend">
+          <span class="ov">View</span>
+          <div class="field"><span class="ov">Camera<InfoTip :text="HELP.camera" /></span>
+            <div id="cammode" class="grid3" role="group" aria-label="Camera mode">
+              <button v-for="[v, l] in CAMERAS" :key="v" :class="{ on: camMode === v }" @click="setCamera(v)">{{ l }}</button>
+            </div>
           </div>
-        </div>
-        <div class="field"><span class="ov">Grey lines</span>
-          <div id="greylines" class="grid2" role="group" aria-label="Grey lines (other laps and the track outline)">
-            <button v-for="[v, l] in [[true, 'Show'], [false, 'Hide']]" :key="l" :class="{ on: greyLines === v }" @click="greyLines = v">{{ l }}</button>
+          <div class="field"><span class="ov">Colour lines by<InfoTip :text="HELP.trace" /></span>
+            <div id="tracemode" class="grid2" role="group" aria-label="Colour lines by">
+              <button v-for="[v, l] in TRACES" :key="v" :class="{ on: traceMode === v }" @click="traceMode = v">{{ l }}</button>
+            </div>
           </div>
-        </div>
-        <div class="field"><span class="ov">Elevation</span>
-          <div id="heights" class="grid3" role="group" aria-label="Elevation exaggeration">
-            <button v-for="[v, l] in ELEVATIONS" :key="v" :class="{ on: elevation === v }" @click="elevation = v">{{ l }}</button>
+          <div class="field"><span class="ov">Grey lines<InfoTip :text="HELP.grey" /></span>
+            <div id="greylines" class="grid2" role="group" aria-label="Grey lines (other laps and the track outline)">
+              <button v-for="[v, l] in [[true, 'Show'], [false, 'Hide']]" :key="l" :class="{ on: greyLines === v }" @click="greyLines = v">{{ l }}</button>
+            </div>
           </div>
-        </div>
-        <div class="field"><span class="ov">Zoom</span>
-          <div class="grid3">
-            <button id="zin" aria-label="Zoom in" @click="map.zoomBy(1.3)">+</button>
-            <button id="zout" aria-label="Zoom out" @click="map.zoomBy(1 / 1.3)">−</button>
-            <button id="zreset" aria-label="Reset view" @click="map.reset()">Reset</button>
+          <div class="field"><span class="ov">Elevation<InfoTip :text="HELP.elevation" /></span>
+            <div id="heights" class="grid3" role="group" aria-label="Elevation exaggeration">
+              <button v-for="[v, l] in ELEVATIONS" :key="v" :class="{ on: elevation === v }" @click="elevation = v">{{ l }}</button>
+            </div>
+          </div>
+          <div class="field"><span class="ov">Zoom<InfoTip :text="HELP.zoom" /></span>
+            <div class="grid3">
+              <button id="zin" aria-label="Zoom in" @click="map.zoomBy(1.3)">+</button>
+              <button id="zout" aria-label="Zoom out" @click="map.zoomBy(1 / 1.3)">−</button>
+              <button id="zreset" aria-label="Reset view" @click="map.reset()">Reset</button>
+            </div>
           </div>
         </div>
         <div class="legend">
           <span class="ov">Adjust Line Contrast</span>
           <label class="field" for="tracemax">
-            <span class="ov">Full colour at · <b class="fg">{{ scaleLabel }}</b></span>
+            <span class="ov">Full colour at · <b class="fg">{{ scaleLabel }}</b><InfoTip :text="HELP.scale" /></span>
             <input id="tracemax" v-model.number="scaleMax[traceMode]" type="range" v-bind="scaleRange"
                    :aria-label="`${traceMode === 'slip' ? 'Slip' : 'Speed'} shown at full colour`"
                    :style="fill(scaleMax[traceMode], scaleRange.min, scaleRange.max)">
@@ -137,7 +147,7 @@
             <div v-for="row in legendRows" :key="row.slot" class="lrow">
               <div class="who"><span class="key" :style="{ background: `var(${row.color})` }"></span><span>{{ row.name }}</span></div>
               <span class="ramp" :class="{ two: row.color === '--s2' }"></span>
-              <div class="ends"><span>{{ traceMode === 'slip' ? 'Grip' : '0 km/h' }}</span><span>{{ scaleEnd }}</span></div>
+              <div class="ends"><span>{{ traceMode === 'slip' ? 'Grip' : `0 ${speedUnit}` }}</span><span>{{ scaleEnd }}</span></div>
             </div>
             <div class="foot">{{ greyLines ? "Only each racer's current lap is coloured; the rest of the track is grey." : "Only each racer's current lap is shown." }}{{ elevation !== 1 ? ` Elevation is shown ${elevation}× real.` : '' }}</div>
           </div>
@@ -150,6 +160,7 @@
             <dt>Scroll</dt><dd>Zoom</dd>
             <dt>Hover a line</dt><dd>That moment's details</dd>
             <dt>Space</dt><dd>Play / pause</dd>
+            <dt>← / →</dt><dd>Back / forward 10 s</dd>
             <dt>Double-click</dt><dd>A panel's title puts it back</dd>
           </dl>
         </div>
@@ -211,7 +222,7 @@
         </div>
         <div class="charts">
           <span class="ov">Speed</span>
-          <ReplayChart v-if="race" id="speedchart" :race="race" :series="chartSeries" :value="speedOf" :format="fmtKmh"
+          <ReplayChart v-if="race" id="speedchart" :race="race" :series="chartSeries" :value="speedOf" :format="fmtSpeed"
                        :height="96" :t="t" :mark-t="hover?.tt ?? null" label="Speed over race time" @seek="seek" />
           <div v-else></div>
           <span class="ov">Slip</span>
@@ -237,6 +248,36 @@ import { prefsStore } from '../stores/prefsStore.js'
 const GripIcon = () => h('svg', { width: 10, height: 14, viewBox: '0 0 10 14', 'aria-hidden': 'true' },
   h('g', { fill: 'currentColor' }, [2, 7, 12].flatMap(cy => [2, 8].map(cx => h('circle', { cx, cy, r: 1.5 })))))
 
+// Map options' (i) icons: one shared tooltip on the page, since the scrolling panel would clip one drawn inside it
+const HELP = {   // fixed HTML (rendered with v-html), <b> marks the option names
+  focus: 'The racer everything centres on. Their current lap is drawn in <b>red</b>, and the <b>Follow</b> and <b>Chase</b> cameras track their car.',
+  compare: "A second racer to measure against. Their current lap is drawn in <b>grey</b> under the focus racer's, and both show in the charts.",
+  units: 'Show speeds in <b>km/h</b> (Metric) or <b>mph</b> (Imperial).',
+  camera: '<b>Free:</b> move the view yourself.\n<b>Follow:</b> keep the focus car centred.\n<b>Chase:</b> sit behind the focus car and turn with it.',
+  trace: 'Shade the focus and compare lines by <b>wheel slip</b> (how much the tyres are sliding) or by <b>speed</b>.',
+  grey: "<b>Show</b> every racer's whole path in grey, which also outlines the track. <b>Hide</b> to see only the current laps.",
+  elevation: 'Exaggerate hills and dips so height changes are easier to see. <b>Real</b> is true to scale.',
+  zoom: 'Zoom the map in or out. <b>Reset</b> puts the camera back to the starting view.',
+  scale: 'The slip or speed at which a line reaches its <b>strongest colour</b>. Lower it to make small differences stand out.',
+}
+const info = ref(null)
+function showInfo(e, text) {
+  const b = e.currentTarget.getBoundingClientRect(), box = root.value.getBoundingClientRect()
+  const left = clamp(b.left - box.left + b.width / 2, 136, box.width - 136)   // keep the 256px card on screen
+  info.value = { text, style: { left: `${left}px`, top: `${b.bottom - box.top + 6}px` } }
+}
+const InfoTip = ({ text }) => h('button', {
+  type: 'button', class: 'info', 'aria-label': text.replace(/<[^>]+>/g, ''),
+  onMouseenter: e => showInfo(e, text), onFocus: e => showInfo(e, text),
+  onMouseleave: () => { info.value = null }, onBlur: () => { info.value = null },
+  onClick: e => e.preventDefault(),   // inside a <label>, so a click would otherwise open its dropdown
+}, h('svg', { width: 13, height: 13, viewBox: '0 0 16 16', 'aria-hidden': 'true' }, [
+  h('circle', { cx: 8, cy: 8, r: 7, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5 }),
+  h('circle', { cx: 8, cy: 4.75, r: 1, fill: 'currentColor' }),
+  h('path', { d: 'M8 7v5', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linecap': 'round' }),
+]))
+InfoTip.props = ['text']
+
 const SHOW = [
   { key: 'timing', id: 'vTiming', label: 'Timing' },
   { key: 'charts', id: 'vCharts', label: 'Charts' },
@@ -249,7 +290,7 @@ const TRACES = [['slip', 'Slip'], ['speed', 'Speed']]
 const ELEVATIONS = [[1, 'Real'], [3, '3×'], [6, '6×']]
 const SPEEDS = [1, 4, 10]
 const speedOf = r => r.speed_kmh
-const fmtKmh = v => `${Math.round(v)} km/h`
+const UNITS = [['metric', 'Metric'], ['imperial', 'Imperial']]
 const fmtPct = v => `${Math.round(v * 100)}%`
 
 // per-viewer conveniences only (open panels, positions, opacity); fine if storage is unavailable
@@ -277,6 +318,12 @@ const hover = ref(null)           // { ri, tt, x, y }: racer index + exact time 
 const labelled = reactive(new Set()), hiddenLines = reactive(new Set())
 const vis = reactive({ timing: true, charts: true, options: true, laps: true, labels: true, ...store.get('panels', {}) })
 const opacity = ref(store.get('opacity', 55))
+const units = ref(store.get('units', 'metric'))
+watch(units, v => store.set('units', v))
+// speeds are stored in km/h; these show them in the viewer's units
+const speedUnit = computed(() => (units.value === 'imperial' ? 'mph' : 'km/h'))
+const spd = kmh => Math.round(units.value === 'imperial' ? kmh / 1.609344 : kmh)
+const fmtSpeed = kmh => `${spd(kmh)} ${speedUnit.value}`
 watch(vis, () => store.set('panels', { ...vis }))
 watch(opacity, v => store.set('opacity', v))
 
@@ -398,8 +445,8 @@ const lapTicks = computed(() => (race.value && bySlot(focus.value) ? lapCrossing
 
 // ---------------------------------------------------------------- map options
 const scaleRange = computed(() => (traceMode.value === 'slip' ? { min: 0.05, max: 1, step: 0.05 } : { min: 40, max: 300, step: 10 }))
-const scaleLabel = computed(() => (traceMode.value === 'slip' ? `${Math.round(scaleMax.slip * 100)}% slip` : `${scaleMax.speed} km/h`))
-const scaleEnd = computed(() => (traceMode.value === 'slip' ? `${Math.round(scaleMax.slip * 100)}%+ slip` : `${scaleMax.speed}+ km/h`))
+const scaleLabel = computed(() => (traceMode.value === 'slip' ? `${Math.round(scaleMax.slip * 100)}% slip` : fmtSpeed(scaleMax.speed)))
+const scaleEnd = computed(() => (traceMode.value === 'slip' ? `${Math.round(scaleMax.slip * 100)}%+ slip` : `${spd(scaleMax.speed)}+ ${speedUnit.value}`))
 const legendRows = computed(() => [[focus.value, '--s1'], [compare.value, '--s2']]
   .map(([slot, color]) => ({ slot, color, name: bySlot(slot)?.name }))
   .filter(row => row.name))
@@ -437,7 +484,7 @@ function viewArea() {
 const view = () => ({
   race: race.value, t: t.value, focus: focus.value, compare: compare.value, traceMode: traceMode.value,
   scaleMax: scaleMax[traceMode.value], hiddenLines, labelled, showLabels: vis.labels, hover: hover.value,
-  greyLines: greyLines.value, elevation: elevation.value, area: viewArea(),
+  greyLines: greyLines.value, elevation: elevation.value, fmtSpeed, area: viewArea(),
 })
 const onHover = (hit, x, y) => { hover.value = hit ? { ...hit, x, y } : null }
 
@@ -452,7 +499,7 @@ const card = computed(() => {
       ['Race time', fmtT2(tt)],
       ['Lap', r.lap],
       ['In lap', r.lap_time_ms > 0 ? fmtT2(r.lap_time_ms / 1000) : '—'],
-      ['Speed', `${Math.round(r.speed_kmh)} km/h`],
+      ['Speed', fmtSpeed(r.speed_kmh)],
       ['Gear', gearTxt(r.gear)],
     ],
     style: { left: `${x + 16 + 220 > w ? x - 236 : x + 16}px`, top: `${clamp(y - 20, 8, fitH.value - 200)}px` },
@@ -483,7 +530,14 @@ function tick(now) {
 // alone only on checkboxes and text fields, where Space ticks or types. A focused button or dropdown would also
 // act on Space, so that's cancelled on both key down and key up.
 const spaceIsTheirs = el => el && (el.isContentEditable || (el.tagName === 'INPUT' && /^(checkbox|text|search|number)$/.test(el.type)))
+// Left / Right skip 10 s, except where the arrows already mean something (sliders, dropdowns, text fields).
+const arrowsAreTheirs = el => el && (el.isContentEditable || el.tagName === 'SELECT' || (el.tagName === 'INPUT' && el.type !== 'checkbox'))
 function onKeydown(e) {
+  if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && race.value && !e.altKey && !e.ctrlKey && !e.metaKey && !arrowsAreTheirs(document.activeElement)) {
+    e.preventDefault()
+    t.value = clamp(t.value + (e.key === 'ArrowRight' ? 10 : -10), 0, end.value)
+    return
+  }
   if (e.code !== 'Space' || spaceIsTheirs(document.activeElement)) return
   e.preventDefault()
   if (!e.repeat) togglePlay()
@@ -682,15 +736,14 @@ th.c, td.c { text-align: center; }
 #pBottom { left: 16px; right: 16px; bottom: 16px; padding: 10px 16px 12px; }
 
 /* controls */
-button, select, .filebtn { font: 500 12px/1 var(--body); letter-spacing: .2em; text-transform: uppercase; color: var(--fg); background: transparent;
+button, select { font: 500 12px/1 var(--body); letter-spacing: .2em; text-transform: uppercase; color: var(--fg); background: transparent;
   border: 1px solid var(--line); min-height: 36px; padding: 0 12px; cursor: pointer; border-radius: 0; }
 select { letter-spacing: normal; text-transform: none; font-size: 15px; background: var(--panel); min-width: 0; max-width: 100%; }
-button:hover, select:hover, .filebtn:hover { border-color: var(--muted); }
-button:focus-visible, select:focus-visible, input:focus-visible, canvas:focus-visible, .filebtn:focus-within, tr:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button:hover, select:hover { border-color: var(--muted); }
+button:focus-visible, select:focus-visible, input:focus-visible, canvas:focus-visible, tr:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 button.on { background: var(--fg); color: var(--panel); border-color: var(--fg); }
+#zin, #zout { font-size: 20px; letter-spacing: 0; }
 #play { background: var(--accent); border-color: var(--accent); color: #fff; min-width: 84px; min-height: 44px; }
-.filebtn { display: inline-flex; align-items: center; position: relative; }
-.filebtn input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .seg { display: inline-flex; gap: 4px; }
 .field { display: flex; flex-direction: column; gap: 6px; }
@@ -776,6 +829,9 @@ tr.compare td:first-child { box-shadow: inset 3px 0 0 var(--s2); }
 .charts > .ov { color: var(--muted); }
 
 /* the map's hover card */
+.info { all: unset; display: inline-flex; vertical-align: -2px; margin-left: 6px; color: var(--faint); cursor: help; }
+.info:hover, .info:focus-visible { color: var(--fg); }
+.tip.infotip { width: 256px; box-sizing: border-box; transform: translateX(-50%); white-space: pre-line; line-height: 1.45; z-index: 6; }
 .tip { position: absolute; z-index: 4; pointer-events: none; background: rgba(var(--glass-rgb), .94); border: 1px solid var(--line); padding: 8px 10px; font-size: 14px; white-space: nowrap; }
 .cartip { display: grid; gap: 6px; min-width: 200px; }
 .cartip .who { display: flex; gap: 10px; align-items: baseline; color: var(--fg); font-weight: 700; }
