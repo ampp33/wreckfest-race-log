@@ -1476,7 +1476,7 @@ $$;
 grant execute on function wf1.heartbeat_wf1 to anon, authenticated;
 
 -- Drivers "online" now: everyone with a plugin heartbeat in the last 90
--- seconds (3 missed 30s pings), most recently seen first. Vehicle, track
+-- seconds (3 missed 30s pings), sorted by display name. Vehicle, track
 -- and server come from their latest plugin race (already public), not from
 -- the heartbeat, and only if that race is under 10 minutes old (otherwise
 -- they're blank, since that activity is no longer current).
@@ -1508,7 +1508,7 @@ as $$
     left join wf1.track_variations tv on tv.id = last.track_variation_id
     left join wf1.tracks t on t.id = tv.track_id
     where p.heartbeat_at > now() - interval '90 seconds'
-    order by p.heartbeat_at desc
+    order by lower(p.display_name), p.user_id
 $$;
 
 grant execute on function wf1.get_online_drivers to anon, authenticated;
