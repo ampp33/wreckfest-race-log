@@ -1478,7 +1478,8 @@ grant execute on function wf1.heartbeat_wf1 to anon, authenticated;
 -- Drivers "online" now: everyone with a plugin heartbeat in the last 90
 -- seconds (3 missed 30s pings), most recently seen first. Vehicle, track
 -- and server come from their latest plugin race (already public), not from
--- the heartbeat.
+-- the heartbeat, and only if that race is under 10 minutes old (otherwise
+-- they're blank, since that activity is no longer current).
 create or replace function wf1.get_online_drivers()
 returns table(
     user_id        uuid,
@@ -1499,6 +1500,7 @@ as $$
         from wf1.races r
         where r.user_id = p.user_id
           and r.source = 'api'
+          and r.datetime > now() - interval '10 minutes'
         order by r.datetime desc
         limit 1
     ) last on true

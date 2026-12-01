@@ -3,7 +3,7 @@
 //
 // createReplayMap(canvas, { view, onHover }):
 //   view()  -> what to draw, read fresh on every draw: { race, t, focus, compare, traceMode, greyLines, scaleMax,
-//              hiddenLines, labelled, showLabels, hover, elevation, fmtSpeed (km/h -> text), area: { cx, cy, w, h } }.
+//              hiddenLines, labelled, showLabels, hover, chartMarks: [{ ri, tt, color }], elevation, fmtSpeed (km/h -> text), area: { cx, cy, w, h } }.
 //              Because draw() reads it, wrapping draw() in a Vue watchEffect redraws whenever any of it changes.
 //   onHover(hit, x, y) -> called with { ri, tt } (racer index, exact time) under the pointer, or null.
 // Colours come from the canvas's CSS custom properties (--s1, --ramp-lo, ...), so the page's tokens rule.
@@ -219,6 +219,20 @@ export function createReplayMap(canvas, { view, onHover }) {
       }
     }
 
+    // the moment hovered on a chart: a ring in each charted racer's colour, on a background-coloured halo
+    for (const m of v.chartMarks ?? []) {
+      const r = at(v.race, racers[m.ri], m.tt), p = hasPos(r) && project(r.x, r.y, r.z)
+      if (!p) continue
+      ctx.beginPath()
+      ctx.arc(p[0], p[1], 9, 0, 7)
+      ctx.strokeStyle = token('--bg')
+      ctx.lineWidth = 6
+      ctx.stroke()
+      ctx.strokeStyle = token(m.color)
+      ctx.lineWidth = 3
+      ctx.stroke()
+    }
+
     // cars, focus and compare last so they sit on top
     const colors = { ground: token('--bg'), fg: token('--fg'), muted: token('--muted'), font: token('--body') }
     const rank = R => (R.slot === v.focus ? 2 : R.slot === v.compare ? 1 : 0)
@@ -303,7 +317,7 @@ export function createReplayMap(canvas, { view, onHover }) {
   }, { passive: false })
   canvas.addEventListener('keydown', e => {
     const keys = {
-      // Left / Right are the page's 10 s skip
+      // Left / Right are the page's 5 s skip
       ArrowUp: () => { cam.pitch = clampPitch(cam.pitch + 0.08) },
       ArrowDown: () => { cam.pitch = clampPitch(cam.pitch - 0.08) },
       '+': () => zoomBy(1.3),

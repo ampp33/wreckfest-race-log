@@ -15,6 +15,14 @@
             <ServerName v-if="race.server_name" :name="race.server_name" class="mt-2 !whitespace-nowrap overflow-hidden text-ellipsis" />
           </div>
 
+          <!-- top-left, opposite the date -->
+          <div v-if="race.replay?.status === 'stored'" class="sm:col-start-1 sm:row-start-1">
+            <router-link :to="`/replay/${race.id}`"
+                         class="inline-flex items-center gap-2.5 min-h-[40px] px-3.5 border border-[#F5F4F0]/40 font-medium text-[11px] tracking-[0.2em] uppercase text-[#F5F4F0] hover:border-brand-accent-dark hover:text-brand-accent-dark">
+              <span class="w-4 h-4 inline-block" v-html="cameraIcon"></span>Watch replay
+            </router-link>
+          </div>
+
           <div class="self-end">
             <div v-if="race.place" class="font-heading leading-[0.75] text-brand-accent-dark text-[120px] sm:text-[clamp(120px,20vw,230px)]">P{{ race.place }}</div>
             <div class="text-xl sm:text-[22px] mt-4">
@@ -170,6 +178,7 @@ import { ref, computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import PartsBadge from '../components/PartsBadge.vue'
 import ServerName from '../components/ServerName.vue'
+import cameraIcon from '../assets/icons/camera.svg?raw'
 import { getRace } from '../services/raceService.js'
 import { formatMsToTime, formatDelta } from '../utils/timeFormat.js'
 import { piInfo, classLetterColor } from '../utils/piInfo.js'

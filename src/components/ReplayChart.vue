@@ -3,7 +3,8 @@
        the playhead, the map-hover marker, a hover readout and click-to-jump. -->
   <div ref="box" class="chart">
     <svg ref="svg" :viewBox="`0 0 ${W} ${height}`" :height="height" role="img" :aria-label="label"
-         @pointermove="onMove" @pointerleave="hoverI = null" @click="emit('seek', toTime($event))">
+         @pointerdown="onDown" @pointermove="onMove" @pointerup="scrubbing = false" @pointercancel="scrubbing = false"
+         @mousedown.prevent @pointerleave="hoverT = null; emit('hover', null)">
       <g v-for="g in grid" :key="g.v">
         <line :x1="L" :x2="W - RM" :y1="g.y" :y2="g.y" class="rule" />
         <text :x="L - 6" :y="g.y + 3" text-anchor="end">{{ g.label }}</text>
@@ -15,10 +16,10 @@
       <path v-for="p in paths" :key="p.key" :d="p.d" class="series" :style="{ stroke: `var(${p.color})`, strokeWidth: p.width }" />
       <line :x1="X(t)" :x2="X(t)" :y1="TOP" :y2="bottom" class="playhead" />
       <line v-if="markT != null" :x1="X(markT)" :x2="X(markT)" :y1="TOP" :y2="bottom" class="mark" />
-      <line v-if="hoverI != null" :x1="X(race.T[hoverI])" :x2="X(race.T[hoverI])" :y1="TOP" :y2="bottom" class="hair" />
+      <line v-if="hoverT != null" :x1="X(hoverT)" :x2="X(hoverT)" :y1="TOP" :y2="bottom" class="hair" />
     </svg>
-    <div v-if="hoverI != null" class="tip" :style="tipStyle">
-      <div>{{ fmtT(race.T[hoverI]) }}</div>
+    <div v-if="hoverT != null" class="tip" :style="tipStyle">
+      <div>{{ fmtT(hoverT) }}</div>
       <div v-for="row in tipRows" :key="row.key">
         <span class="key" :style="{ background: `var(${row.color})` }"></span><b>{{ row.value }}</b>{{ row.who }}
       </div>
@@ -28,7 +29,7 @@
 
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { fmtT, lapCrossings, nearestIndex, clamp } from '../utils/raceReplay.js'
+import { fmtT, lapCrossings, at, clamp } from '../utils/raceReplay.js'
 
 const props = defineProps({
   race: { type: Object, required: true },
@@ -43,7 +44,7 @@ const props = defineProps({
   markT: { type: Number, default: null },      // map-hover marker
   label: { type: String, required: true },
 })
-const emit = defineEmits(['seek'])
+const emit = defineEmits(['seek', 'hover'])   // hover: the race time under the pointer, or null
 
 const L = 36, RM = 6, TOP = 6
 const box = ref(null), svg = ref(null)
@@ -81,21 +82,31 @@ const paths = computed(() => props.series.slice().reverse().map(s => {
 }))
 
 // hover readout
-const hoverI = ref(null)
+const hoverT = ref(null)   // exact race time under the pointer (not snapped to a sample, so the map marker glides)
 const tipLeft = ref(0)
 function toTime(e) {
   const p = svg.value.getBoundingClientRect()
   return clamp((((e.clientX - p.left) * W.value) / p.width - L) / (W.value - L - RM) * props.race.end, 0, props.race.end)
 }
+// click or drag to scrub: the playhead follows the pointer until it's released
+const scrubbing = ref(false)
+function onDown(e) {
+  if (e.button !== 0) return
+  scrubbing.value = true
+  svg.value.setPointerCapture(e.pointerId)   // keeps the drag going past the chart's edges
+  onMove(e)
+}
 function onMove(e) {
-  hoverI.value = nearestIndex(props.race, toTime(e))
-  const p = svg.value.getBoundingClientRect(), px = (X(props.race.T[hoverI.value]) / W.value) * p.width
+  hoverT.value = toTime(e)
+  if (scrubbing.value) emit('seek', hoverT.value)
+  emit('hover', hoverT.value)
+  const p = svg.value.getBoundingClientRect(), px = (X(hoverT.value) / W.value) * p.width
   tipLeft.value = px + 12 + 200 > p.width ? px - 212 : px + 12
 }
 const tipStyle = computed(() => ({ left: `${tipLeft.value}px`, bottom: `${props.height + 6}px` }))
 const tipRows = computed(() => props.series.map(s => {
-  const src = props.race.T[hoverI.value] - s.off
-  const r = src >= 0 && src <= props.race.end ? s.R.rows[nearestIndex(props.race, src)] : null
+  const src = hoverT.value - s.off
+  const r = src >= 0 && src <= props.race.end ? at(props.race, s.R, src) : null   // between samples, as the line is drawn
   const v = r && props.value(r)
   return { key: s.R.slot, color: s.color, value: v != null ? props.format(v) : '—', who: s.R.name + (s.off ? ` at ${fmtT(src)}` : '') }
 }))
@@ -111,8 +122,8 @@ onBeforeUnmount(() => resize?.disconnect())
 </script>
 
 <style scoped>
-.chart { position: relative; min-width: 0; }
-svg { width: 100%; display: block; overflow: visible; cursor: crosshair; }
+.chart { position: relative; min-width: 0; user-select: none; }   /* clicks and drags here scrub, so never select text */
+svg { width: 100%; display: block; overflow: visible; cursor: crosshair; touch-action: pan-y; }   /* a sideways touch drag scrubs */
 text { fill: var(--faint); font: 11.5px var(--body); font-variant-numeric: tabular-nums; }
 .rule { stroke: var(--rule); stroke-width: 1; }
 .divider { stroke: var(--line); stroke-width: 1; }

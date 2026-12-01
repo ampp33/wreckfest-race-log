@@ -4,7 +4,7 @@
        dropped collector .json for now (utils/raceReplay.js turns it into time series). -->
   <div ref="root" class="replay" :style="rootStyle">
     <canvas id="map" ref="canvas" tabindex="0" role="img"
-            aria-label="3D track map with racer positions. Drag to rotate, shift-drag to pan, scroll to zoom, up and down arrows tilt, left and right arrows skip 10 seconds, plus and minus zoom."></canvas>
+            aria-label="3D track map with racer positions. Drag to rotate, shift-drag to pan, scroll to zoom, up and down arrows tilt, left and right arrows skip 5 seconds, plus and minus zoom."></canvas>
     <div v-if="!race && !route.params.raceId" class="empty" :style="{ top: `${barH}px`, bottom: `${botH}px` }">
       <strong>Drop a race_*.json here</strong>
     </div>
@@ -43,6 +43,19 @@
       <div class="ph" title="Drag to move · double-click to put back" @pointerdown="startDrag('timing', $event)" @dblclick="unpin('timing', $event)">
         <span class="grip"><GripIcon /><span class="ov">Live timing</span></span>
         <button aria-label="Hide timing" @click="vis.timing = false">×</button>
+      </div>
+      <div class="pickers grid2">
+        <label class="field"><span class="ov"><span class="key" style="background:var(--s1)"></span>Focus<InfoTip :text="HELP.focus" /></span>
+          <select id="focus" :value="focus ?? ''" @change="setFocus(+$event.target.value)">
+            <option v-for="R in racers" :key="R.slot" :value="R.slot">{{ R.name }}</option>
+          </select>
+        </label>
+        <label class="field"><span class="ov"><span class="key" style="background:var(--s2)"></span>Compare<InfoTip :text="HELP.compare" /></span>
+          <select id="compare" :value="compare ?? ''" @change="setCompare($event.target.value === '' ? null : +$event.target.value)">
+            <option value="">None</option>
+            <option v-for="R in racers" :key="R.slot" :value="R.slot">{{ R.name }}</option>
+          </select>
+        </label>
       </div>
       <table id="timing">
         <thead>
@@ -87,17 +100,6 @@
         <button aria-label="Hide options" @click="vis.options = false">×</button>
       </div>
       <div class="stack">
-        <label class="field"><span class="ov"><span class="key" style="background:var(--s1)"></span>Focus<InfoTip :text="HELP.focus" /></span>
-          <select id="focus" :value="focus ?? ''" @change="setFocus(+$event.target.value)">
-            <option v-for="R in racers" :key="R.slot" :value="R.slot">{{ R.name }}</option>
-          </select>
-        </label>
-        <label class="field"><span class="ov"><span class="key" style="background:var(--s2)"></span>Compare<InfoTip :text="HELP.compare" /></span>
-          <select id="compare" :value="compare ?? ''" @change="setCompare($event.target.value === '' ? null : +$event.target.value)">
-            <option value="">None</option>
-            <option v-for="R in racers" :key="R.slot" :value="R.slot">{{ R.name }}</option>
-          </select>
-        </label>
         <div class="legend">
           <span class="ov">Units<InfoTip :text="HELP.units" /></span>
           <div id="units" class="grid2" role="group" aria-label="Units">
@@ -123,7 +125,7 @@
           </div>
           <div class="field"><span class="ov">Elevation<InfoTip :text="HELP.elevation" /></span>
             <div id="heights" class="grid3" role="group" aria-label="Elevation exaggeration">
-              <button v-for="[v, l] in ELEVATIONS" :key="v" :class="{ on: elevation === v }" @click="elevation = v">{{ l }}</button>
+              <button v-for="[v, l] in ELEVATIONS" :key="v" :class="{ on: elevation === v, mult: v !== 1 }" @click="elevation = v">{{ l }}</button>
             </div>
           </div>
           <div class="field"><span class="ov">Zoom<InfoTip :text="HELP.zoom" /></span>
@@ -135,9 +137,9 @@
           </div>
         </div>
         <div class="legend">
-          <span class="ov">Adjust Line Contrast</span>
+          <span class="ov">Line Appearance</span>
           <label class="field" for="tracemax">
-            <span class="ov">Full colour at · <b class="fg">{{ scaleLabel }}</b><InfoTip :text="HELP.scale" /></span>
+            <span class="ov">Darkest colour at · <b class="fg">{{ scaleLabel }}</b><InfoTip :text="HELP.scale" /></span>
             <input id="tracemax" v-model.number="scaleMax[traceMode]" type="range" v-bind="scaleRange"
                    :aria-label="`${traceMode === 'slip' ? 'Slip' : 'Speed'} shown at full colour`"
                    :style="fill(scaleMax[traceMode], scaleRange.min, scaleRange.max)">
@@ -160,7 +162,7 @@
             <dt>Scroll</dt><dd>Zoom</dd>
             <dt>Hover a line</dt><dd>That moment's details</dd>
             <dt>Space</dt><dd>Play / pause</dd>
-            <dt>← / →</dt><dd>Back / forward 10 s</dd>
+            <dt class="arrows" aria-label="Left / Right arrow keys"><ArrowIcon /> / <ArrowIcon right /></dt><dd>Back / forward 5 s</dd>
             <dt>Double-click</dt><dd>A panel's title puts it back</dd>
           </dl>
         </div>
@@ -206,7 +208,7 @@
         </div>
         <span v-if="race" id="duration" class="num muted">{{ fmtT(race.end) }}</span>
         <span id="speeds" class="seg" role="group" aria-label="Playback speed">
-          <button v-for="s in SPEEDS" :key="s" :class="{ on: speed === s }" @click="speed = s">{{ s }}×</button>
+          <button v-for="s in SPEEDS" :key="s" :class="{ on: speed === s }" :title="s === 1 ? 'Play at real speed' : `Play ${s}× faster than real time`" @click="speed = s">{{ s }}×</button>
         </span>
       </div>
       <div v-if="vis.charts" id="chartsWrap">
@@ -218,16 +220,16 @@
           </label>
           <button id="matchlap" :title="matchTitle" @click="matchLapStart">Match lap start</button>
           <button id="shift0" @click="setShift(0)">Reset</button>
-          <span class="note" style="margin-left:auto">Hover for values · click to jump there</span>
+          <span class="note" style="margin-left:auto">Hover for values · click or drag to scrub</span>
         </div>
         <div class="charts">
           <span class="ov">Speed</span>
           <ReplayChart v-if="race" id="speedchart" :race="race" :series="chartSeries" :value="speedOf" :format="fmtSpeed"
-                       :height="96" :t="t" :mark-t="hover?.tt ?? null" label="Speed over race time" @seek="seek" />
+                       :height="96" :t="t" :mark-t="hover?.tt ?? null" label="Speed over race time" @seek="seek" @hover="chartT = $event" />
           <div v-else></div>
           <span class="ov">Slip</span>
           <ReplayChart v-if="race" id="slipchart" :race="race" :series="chartSeries" :value="maxSlip" :format="fmtPct" :max="1" percent
-                       :height="78" time-axis :t="t" :mark-t="hover?.tt ?? null" label="Wheel slip over race time" @seek="seek" />
+                       :height="78" time-axis :t="t" :mark-t="hover?.tt ?? null" label="Wheel slip over race time" @seek="seek" @hover="chartT = $event" />
           <div v-else></div>
         </div>
       </div>
@@ -248,18 +250,12 @@ import { prefsStore } from '../stores/prefsStore.js'
 const GripIcon = () => h('svg', { width: 10, height: 14, viewBox: '0 0 10 14', 'aria-hidden': 'true' },
   h('g', { fill: 'currentColor' }, [2, 7, 12].flatMap(cy => [2, 8].map(cx => h('circle', { cx, cy, r: 1.5 })))))
 
+// a bold arrow for the Controls list (the font's ← → are hairline-thin)
+const ArrowIcon = ({ right }) => h('svg', { width: 18, height: 14, viewBox: '0 0 18 14', 'aria-hidden': 'true', style: right ? null : 'transform: scaleX(-1)' },
+  h('path', { d: 'M2 7h13M10 2l5 5-5 5', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }))
+ArrowIcon.props = { right: Boolean }   // Boolean, so a bare `right` attribute counts as true
+
 // Map options' (i) icons: one shared tooltip on the page, since the scrolling panel would clip one drawn inside it
-const HELP = {   // fixed HTML (rendered with v-html), <b> marks the option names
-  focus: 'The racer everything centres on. Their current lap is drawn in <b>red</b>, and the <b>Follow</b> and <b>Chase</b> cameras track their car.',
-  compare: "A second racer to measure against. Their current lap is drawn in <b>grey</b> under the focus racer's, and both show in the charts.",
-  units: 'Show speeds in <b>km/h</b> (Metric) or <b>mph</b> (Imperial).',
-  camera: '<b>Free:</b> move the view yourself.\n<b>Follow:</b> keep the focus car centred.\n<b>Chase:</b> sit behind the focus car and turn with it.',
-  trace: 'Shade the focus and compare lines by <b>wheel slip</b> (how much the tyres are sliding) or by <b>speed</b>.',
-  grey: "<b>Show</b> every racer's whole path in grey, which also outlines the track. <b>Hide</b> to see only the current laps.",
-  elevation: 'Exaggerate hills and dips so height changes are easier to see. <b>Real</b> is true to scale.',
-  zoom: 'Zoom the map in or out. <b>Reset</b> puts the camera back to the starting view.',
-  scale: 'The slip or speed at which a line reaches its <b>strongest colour</b>. Lower it to make small differences stand out.',
-}
 const info = ref(null)
 function showInfo(e, text) {
   const b = e.currentTarget.getBoundingClientRect(), box = root.value.getBoundingClientRect()
@@ -315,6 +311,11 @@ const scaleMax = reactive({ slip: 0.5, speed: 200 })
 const elevation = ref(3), camMode = ref('free')
 const shift = ref(0)              // seconds added to the compare racer's times, on the charts only
 const hover = ref(null)           // { ri, tt, x, y }: racer index + exact time under the pointer on the map
+const chartT = ref(null)          // race time under the pointer on a chart, marked on the map
+// where each charted racer was at that time (the compare racer at their shifted time, as the chart readout shows)
+const chartMarks = computed(() => (chartT.value == null ? [] : chartSeries.value
+  .map(s => ({ ri: racers.value.indexOf(s.R), tt: chartT.value - s.off, color: s.color }))
+  .filter(m => m.tt >= 0 && m.tt <= end.value)))
 const labelled = reactive(new Set()), hiddenLines = reactive(new Set())
 const vis = reactive({ timing: true, charts: true, options: true, laps: true, labels: true, ...store.get('panels', {}) })
 const opacity = ref(store.get('opacity', 55))
@@ -324,6 +325,17 @@ watch(units, v => store.set('units', v))
 const speedUnit = computed(() => (units.value === 'imperial' ? 'mph' : 'km/h'))
 const spd = kmh => Math.round(units.value === 'imperial' ? kmh / 1.609344 : kmh)
 const fmtSpeed = kmh => `${spd(kmh)} ${speedUnit.value}`
+const HELP = computed(() => ({   // fixed HTML (rendered with v-html), <b> marks the option names; computed so the units follow the setting
+  focus: 'The racer everything centres on. Their current lap is drawn in <b>red</b>, and the <b>Follow</b> and <b>Chase</b> cameras track their car.',
+  compare: "A second racer to measure against. Their current lap is drawn in <b>grey</b> under the focus racer's, and both show in the charts.",
+  units: 'Show speeds in <b>km/h</b> (Metric) or <b>mph</b> (Imperial).',
+  camera: '<b>Free:</b> move the view yourself.\n<b>Follow:</b> keep the focus car centred.\n<b>Chase:</b> sit behind the focus car and turn with it.',
+  trace: `Shade the focus and compare lines by <b>wheel slip</b> (how much the tires are sliding) or by <b>speed</b> (${speedUnit.value}).`,
+  grey: "<b>Show</b> every racer's whole path in grey, which also outlines the track. <b>Hide</b> to see only the current laps.",
+  elevation: 'Exaggerate hills and dips so height changes are easier to see. <b>Real</b> is true to scale.',
+  zoom: 'Zoom the map in or out. <b>Reset</b> puts the camera back to the starting view.',
+  scale: 'The slip or speed at which a line reaches its <b>strongest colour</b>. Lower it to make small differences stand out.',
+}))
 watch(vis, () => store.set('panels', { ...vis }))
 watch(opacity, v => store.set('opacity', v))
 
@@ -483,7 +495,7 @@ function viewArea() {
 }
 const view = () => ({
   race: race.value, t: t.value, focus: focus.value, compare: compare.value, traceMode: traceMode.value,
-  scaleMax: scaleMax[traceMode.value], hiddenLines, labelled, showLabels: vis.labels, hover: hover.value,
+  scaleMax: scaleMax[traceMode.value], hiddenLines, labelled, showLabels: vis.labels, hover: hover.value, chartMarks: chartMarks.value,
   greyLines: greyLines.value, elevation: elevation.value, fmtSpeed, area: viewArea(),
 })
 const onHover = (hit, x, y) => { hover.value = hit ? { ...hit, x, y } : null }
@@ -530,12 +542,12 @@ function tick(now) {
 // alone only on checkboxes and text fields, where Space ticks or types. A focused button or dropdown would also
 // act on Space, so that's cancelled on both key down and key up.
 const spaceIsTheirs = el => el && (el.isContentEditable || (el.tagName === 'INPUT' && /^(checkbox|text|search|number)$/.test(el.type)))
-// Left / Right skip 10 s, except where the arrows already mean something (sliders, dropdowns, text fields).
+// Left / Right skip 5 s, except where the arrows already mean something (sliders, dropdowns, text fields).
 const arrowsAreTheirs = el => el && (el.isContentEditable || el.tagName === 'SELECT' || (el.tagName === 'INPUT' && el.type !== 'checkbox'))
 function onKeydown(e) {
   if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && race.value && !e.altKey && !e.ctrlKey && !e.metaKey && !arrowsAreTheirs(document.activeElement)) {
     e.preventDefault()
-    t.value = clamp(t.value + (e.key === 'ArrowRight' ? 10 : -10), 0, end.value)
+    t.value = clamp(t.value + (e.key === 'ArrowRight' ? 5 : -5), 0, end.value)
     return
   }
   if (e.code !== 'Space' || spaceIsTheirs(document.activeElement)) return
@@ -667,8 +679,8 @@ onBeforeUnmount(() => {
   --s1: #C41E1E; --s2: #16150F;      /* focus racer red, compare racer ink */
   --on-s1: #FFFFFF; --on-s2: #FFFFFF; --on-other: #FFFFFF;   /* position numbers on the map's car dots */
   --other: #7A7A76;                  /* everyone else's dots and thin lines */
-  --ramp-lo: #EBA9A5; --ramp-hi: #A50E0E;   /* focus line: pale red (grip) to deep red (sliding / fast) */
-  --ramp2-lo: #8E8E8A; --ramp2-hi: #16150F; /* compare line: mid grey to ink */
+  --ramp-lo: #F4CBC8; --ramp-hi: #8C0606;   /* focus line: pale red (grip) to deep red (sliding / fast) */
+  --ramp2-lo: #A6A6A2; --ramp2-hi: #0B0A07; /* compare line: mid grey to ink */
   --display: "Hey November", "Switzer", "Helvetica Neue", Helvetica, Arial, sans-serif;
   --body: "Switzer", "Helvetica Neue", Helvetica, Arial, sans-serif;
   position: relative; overflow: hidden; background: var(--bg); color: var(--fg); font: 16px/1.45 var(--body);
@@ -683,8 +695,8 @@ onBeforeUnmount(() => {
   --s1: #E5332F; --s2: #D9D7D0;      /* focus racer red, compare racer warm white */
   --on-s1: #FFFFFF; --on-s2: #0A0A0A; --on-other: #FFFFFF;
   --other: #3B3B39;
-  --ramp-lo: #5C1D1A; --ramp-hi: #FF4136;   /* focus line: dim red (grip) to bright red (sliding / fast) */
-  --ramp2-lo: #8C8A84; --ramp2-hi: #FFFFFF; /* compare line: mid grey to white; its low end must stay well above the grey track outline (#3B3B39) */
+  --ramp-lo: #4A1311; --ramp-hi: #FF5B50;   /* focus line: dim red (grip) to bright red (sliding / fast) */
+  --ramp2-lo: #7A7872; --ramp2-hi: #FFFFFF; /* compare line: mid grey to white; its low end must stay well above the grey track outline (#3B3B39) */
 }
 .replay *, .replay *::before, .replay *::after { box-sizing: border-box; }
 .ov { font-weight: 500; font-size: 12px; line-height: 1; letter-spacing: .2em; text-transform: uppercase; }
@@ -731,6 +743,7 @@ th.c, td.c { text-align: center; }
 .grip { display: inline-flex; align-items: center; gap: 8px; }
 #pTiming { width: max-content; padding: 12px 0 4px; }
 #pTiming .ph { padding: 0 14px; }
+#pTiming .pickers { padding: 0 14px 12px; gap: 10px; }
 #pOptions { width: 320px; padding: 12px 14px; }
 #pLaps { width: max-content; padding: 12px 14px; }
 #pBottom { left: 16px; right: 16px; bottom: 16px; padding: 10px 16px 12px; }
@@ -743,6 +756,8 @@ button:hover, select:hover { border-color: var(--muted); }
 button:focus-visible, select:focus-visible, input:focus-visible, canvas:focus-visible, tr:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 button.on { background: var(--fg); color: var(--panel); border-color: var(--fg); }
 #zin, #zout { font-size: 20px; letter-spacing: 0; }
+#heights .mult { font-size: 15px; letter-spacing: .05em; }
+#speeds button { font-size: 16px; letter-spacing: .05em; }
 #play { background: var(--accent); border-color: var(--accent); color: #fff; min-width: 84px; min-height: 44px; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .seg { display: inline-flex; gap: 4px; }
@@ -754,6 +769,7 @@ button.on { background: var(--fg); color: var(--panel); border-color: var(--fg);
 /* key + controls at the foot of Map options */
 .legend { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--line); padding-top: 12px; font-size: 14px; color: var(--muted); }
 .legend .ov { color: var(--faint); }
+.stack > .legend:first-child { border-top: 0; padding-top: 0; }   /* Units now opens Map options */
 .lrow { display: grid; gap: 4px; }
 .lrow .who { display: flex; align-items: center; gap: 8px; color: var(--fg); font-weight: 700; min-width: 0; }
 .lrow .who span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -763,6 +779,7 @@ button.on { background: var(--fg); color: var(--panel); border-color: var(--fg);
 .legend .foot { color: var(--faint); font-size: 12.5px; line-height: 1.5; }
 .help { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 12px; margin: 0; }
 .help dt { color: var(--fg); font-weight: 700; white-space: nowrap; }
+.help .arrows { display: flex; align-items: center; gap: 4px; }
 .help dd { margin: 0; color: var(--muted); }
 
 /* every slider but the timeline: thin track filled from --a to --b (fractions of the track), round red handle.
