@@ -18,9 +18,9 @@ const median = xs => { const s = [...xs].sort((a, b) => a - b), m = s.length >> 
 const quantile = (sorted, f) => sorted[Math.round(f * (sorted.length - 1))]
 export function finishLine(race) {
   const hits = []
-  for (const R of race.racers) {
-    for (const c of lapCrossings(race, R)) {
-      const p = at(race, R, c.start), a = at(race, R, c.start - 0.5), b = at(race, R, c.start + 0.5)
+  for (const racer of race.racers) {
+    for (const c of lapCrossings(race, racer)) {
+      const p = at(race, racer, c.start), a = at(race, racer, c.start - 0.5), b = at(race, racer, c.start + 0.5)
       if (!hasPos(p) || !hasPos(a) || !hasPos(b)) continue
       const len = Math.hypot(b.x - a.x, b.z - a.z)
       if (len > 0.1) hits.push({ x: p.x, y: p.y, z: p.z, dx: (b.x - a.x) / len, dz: (b.z - a.z) / len })
@@ -36,9 +36,9 @@ export function finishLine(race) {
   // height (so another stretch of a track that passes nearby doesn't count), or failing that, of the crossings
   const across = (x, z) => (x - c.x) * -dz + (z - c.z) * dx, along = (x, z) => (x - c.x) * dx + (z - c.z) * dz
   let band = []
-  for (const R of race.racers) {
-    for (let i = 0; i + 1 < R.dense.length; i++) {
-      const p = R.dense[i], q = R.dense[i + 1]
+  for (const racer of race.racers) {
+    for (let i = 0; i + 1 < racer.dense.length; i++) {
+      const p = racer.dense[i], q = racer.dense[i + 1]
       if (!p || !q || Math.abs(p.y - c.y) > 6) continue
       const wp = along(p.x, p.z), wq = along(q.x, q.z)
       if (!(wp < 0 && wq >= 0)) continue   // forwards over the line (a backwards pass is a spin or a reset)
@@ -124,18 +124,18 @@ export function createReplayMap(canvas, { view, onHover }) {
     if (a && b && Math.hypot(b.x - a.x, b.z - a.z) > 0.5) cam.yaw = Math.atan2(-(b.x - a.x), b.z - a.z)
   }
 
-  // A test for racer R: is segment i -> i+1 colored? Every segment with Color all laps on; otherwise only the
+  // A test for a racer: is segment i -> i+1 colored? Every segment with Color all laps on; otherwise only the
   // lap they're on at the replay time. Either end counting keeps the colored line joined across the start/finish
   // line. (The lap is looked up once, not per segment.)
-  function currentLapTest(v, R) {
+  function currentLapTest(v, racer) {
     if (v.highlightAll) return () => true
-    const lap = at(v.race, R, v.t)?.lap
-    return i => R.rows[i]?.lap === lap || R.rows[i + 1]?.lap === lap
+    const lap = at(v.race, racer, v.t)?.lap
+    return i => racer.rows[i]?.lap === lap || racer.rows[i + 1]?.lap === lap
   }
 
-  // Is racer R's whole path drawn in gray? Focus/compare with Show (or Color) all laps, everyone else with
+  // Is a racer's whole path drawn in gray? Focus/compare with Show (or Color) all laps, everyone else with
   // Inactive racer paths.
-  const wholePath = (v, R) => (R.slot === v.focus || R.slot === v.compare ? v.allLaps || v.highlightAll : v.inactivePaths)
+  const wholePath = (v, racer) => (racer.slot === v.focus || racer.slot === v.compare ? v.allLaps || v.highlightAll : v.inactivePaths)
 
   // When a racer's gray path isn't drawn, its wide dark border is still drawn under their colored lap, so it stands out.
   function lapPath(v, ri) {
@@ -221,9 +221,9 @@ export function createReplayMap(canvas, { view, onHover }) {
   // A racer's current lap (at the replay time), colored by slip or speed on the fixed scale, on a
   // background-colored casing with a soft shadow (map-route style) so it lifts off the track.
   function drawTrace(v, ri, lo, hi, width) {
-    const R = v.race.racers[ri], pts = screenCurves[ri], rows = R.rows
-    const vals = rows.map(r => r && (v.traceMode === 'slip' ? maxSlip(r) : r.speed_kmh))
-    const onLap = currentLapTest(v, R)
+    const racer = v.race.racers[ri], pts = screenCurves[ri], rows = racer.rows
+    const vals = rows.map(sample => sample && (v.traceMode === 'slip' ? maxSlip(sample) : sample.speed_kmh))
+    const onLap = currentLapTest(v, racer)
     lapPath(v, ri)
     ctx.save()
     ctx.shadowColor = 'rgba(0, 0, 0, .35)'
@@ -247,13 +247,13 @@ export function createReplayMap(canvas, { view, onHover }) {
     }
   }
 
-  function drawCar(v, R, colors) {
-    if (v.hiddenDots?.has(R.slot)) return   // and with it, the label
-    const r = at(v.race, R, v.t)
-    if (!hasPos(r)) return
-    const role = R.slot === v.focus ? '--s1' : R.slot === v.compare ? '--s2' : '--other'
+  function drawCar(v, racer, colors) {
+    if (v.hiddenDots?.has(racer.slot)) return   // and with it, the label
+    const sample = at(v.race, racer, v.t)
+    if (!hasPos(sample)) return
+    const role = racer.slot === v.focus ? '--s1' : racer.slot === v.compare ? '--s2' : '--other'
     const rad = role === '--other' ? 11 : 14
-    const p = project(r.x, r.y, r.z)
+    const p = project(sample.x, sample.y, sample.z)
     if (!p) return
     const [x, y] = p
     ctx.beginPath()
@@ -267,10 +267,10 @@ export function createReplayMap(canvas, { view, onHover }) {
     ctx.font = `700 ${rad + 3}px ${colors.font}`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    ctx.fillText(r.position, x, y + 1)
+    ctx.fillText(sample.position, x, y + 1)
 
-    if (!v.labeled.has(R.slot)) return
-    const lx = x + rad + 5, s = maxSlip(r)
+    if (!v.labeled.has(racer.slot)) return
+    const lx = x + rad + 5, s = maxSlip(sample)
     const tag = (text, ly, font, color) => {
       ctx.font = font
       ctx.textAlign = 'left'
@@ -281,8 +281,8 @@ export function createReplayMap(canvas, { view, onHover }) {
       ctx.fillText(text, lx, ly)
     }
     const slip = s == null ? '—' : Math.round(s * 100) + '%'
-    tag(R.name, y - rad, `700 14px ${colors.font}`, colors.fg)
-    tag(`${r.speed_kmh == null ? '—' : v.fmtSpeed(r.speed_kmh)} · G${gearTxt(r.gear)} · ${slip} slip`, y - rad + 16, `500 12.5px ${colors.font}`, colors.muted)
+    tag(racer.name, y - rad, `700 14px ${colors.font}`, colors.fg)
+    tag(`${sample.speed_kmh == null ? '—' : v.fmtSpeed(sample.speed_kmh)} · G${gearTxt(sample.gear)} · ${slip} slip`, y - rad + 16, `500 12.5px ${colors.font}`, colors.muted)
   }
 
   function draw() {
@@ -298,10 +298,10 @@ export function createReplayMap(canvas, { view, onHover }) {
     }
     area = v.area
     elevation = v.elevation
-    const racers = v.race.racers, shown = R => !v.hiddenLines.has(R.slot)
+    const racers = v.race.racers, shown = racer => !v.hiddenLines.has(racer.slot)
     ctx.lineJoin = ctx.lineCap = 'round'
-    aimCamera(v, racers.find(R => R.slot === v.focus))
-    screenCurves = racers.map(R => R.dense.map(p => p && project(p.x, p.y, p.z)))
+    aimCamera(v, racers.find(racer => racer.slot === v.focus))
+    screenCurves = racers.map(racer => racer.dense.map(p => p && project(p.x, p.y, p.z)))
 
     // dashed ground ring under the track, for a sense of the plane while rotating
     path(Array.from({ length: 65 }, (_, a) => {
@@ -322,7 +322,7 @@ export function createReplayMap(canvas, { view, onHover }) {
     }
 
     // compare first and wider, then focus on top and narrower, so the compare line still rims the focus where they overlap
-    const ci = racers.findIndex(R => R.slot === v.compare), fi = racers.findIndex(R => R.slot === v.focus)
+    const ci = racers.findIndex(racer => racer.slot === v.compare), fi = racers.findIndex(racer => racer.slot === v.focus)
     // borders first (when their gray path is off), so neither racer's border covers the other's colored line
     ;[ci, fi].forEach(ri => { if (ri >= 0 && shown(racers[ri]) && !wholePath(v, racers[ri])) drawLapBorder(v, ri) })
     if (ci >= 0 && shown(racers[ci])) drawTrace(v, ci, token('--ramp2-lo'), token('--ramp2-hi'), 8)
@@ -331,7 +331,7 @@ export function createReplayMap(canvas, { view, onHover }) {
 
     // hovered moment: a ring where that racer was then
     if (v.hover) {
-      const r = at(v.race, racers[v.hover.ri], v.hover.tt), p = hasPos(r) && project(r.x, r.y, r.z)
+      const sample = at(v.race, racers[v.hover.ri], v.hover.tt), p = hasPos(sample) && project(sample.x, sample.y, sample.z)
       if (p) {
         ctx.beginPath()
         ctx.arc(p[0], p[1], 9, 0, 7)
@@ -343,7 +343,7 @@ export function createReplayMap(canvas, { view, onHover }) {
 
     // the moment hovered on a chart: a ring in each charted racer's color, on a background-colored halo
     for (const m of v.chartMarks ?? []) {
-      const r = at(v.race, racers[m.ri], m.tt), p = hasPos(r) && project(r.x, r.y, r.z)
+      const sample = at(v.race, racers[m.ri], m.tt), p = hasPos(sample) && project(sample.x, sample.y, sample.z)
       if (!p) continue
       ctx.beginPath()
       ctx.arc(p[0], p[1], 9, 0, 7)
@@ -357,8 +357,8 @@ export function createReplayMap(canvas, { view, onHover }) {
 
     // cars, focus and compare last so they sit on top
     const colors = { ground: token('--bg'), fg: token('--fg'), muted: token('--muted'), font: token('--body') }
-    const rank = R => (R.slot === v.focus ? 2 : R.slot === v.compare ? 1 : 0)
-    ;[...racers].sort((a, b) => rank(a) - rank(b)).forEach(R => drawCar(v, R, colors))
+    const rank = racer => (racer.slot === v.focus ? 2 : racer.slot === v.compare ? 1 : 0)
+    ;[...racers].sort((a, b) => rank(a) - rank(b)).forEach(racer => drawCar(v, racer, colors))
     drawFinishBadges(colors)
   }
 
@@ -374,11 +374,11 @@ export function createReplayMap(canvas, { view, onHover }) {
     if (!v.race) return null
     let best = null, bestD = 14 * 14
     screenCurves.forEach((pts, ri) => {
-      const R = v.race.racers[ri]
-      if (v.hiddenLines.has(R.slot)) return
-      const whole = wholePath(v, R)
-      if (!whole && R.slot !== v.focus && R.slot !== v.compare) return
-      const onLap = currentLapTest(v, R)
+      const racer = v.race.racers[ri]
+      if (v.hiddenLines.has(racer.slot)) return
+      const whole = wholePath(v, racer)
+      if (!whole && racer.slot !== v.focus && racer.slot !== v.compare) return
+      const onLap = currentLapTest(v, racer)
       for (let j = 0; j + 1 < pts.length; j++) {
         const a = pts[j], b = pts[j + 1]
         if (!a || !b) continue

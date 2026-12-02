@@ -13,11 +13,11 @@
 
     <!-- hover card for the map -->
     <div v-if="card" id="maptip" class="tip cartip" :style="card.style">
-      <div class="who"><span class="big">P{{ card.r.position }}</span><span>{{ card.name }}</span></div>
+      <div class="who"><span class="big">P{{ card.sample.position }}</span><span>{{ card.name }}</span></div>
       <dl>
         <template v-for="[k, v] in card.rows" :key="k"><dt>{{ k }}</dt><dd>{{ v }}</dd></template>
         <dt>Grip</dt>
-        <dd><span class="wheels" :title="slipTitle(card.r.slip)"><i v-for="(bg, w) in wheels(card.r.slip)" :key="w" :style="{ background: bg }"></i></span></dd>
+        <dd><span class="wheels" :title="slipTitle(card.sample.slip)"><i v-for="(bg, w) in wheels(card.sample.slip)" :key="w" :style="{ background: bg }"></i></span></dd>
       </dl>
     </div>
 
@@ -47,13 +47,13 @@
       <div class="pickers grid2">
         <label class="field"><span class="ov"><span class="key" style="background:var(--s1)"></span>Focus<InfoTip :text="HELP.focus" /></span>
           <select id="focus" :value="focus ?? ''" @change="setFocus(+$event.target.value)">
-            <option v-for="R in racers" :key="R.slot" :value="R.slot">{{ R.name }}</option>
+            <option v-for="racer in racers" :key="racer.slot" :value="racer.slot">{{ racer.name }}</option>
           </select>
         </label>
         <label class="field"><span class="ov"><span class="key" style="background:var(--s2)"></span>Compare<InfoTip :text="HELP.compare" /></span>
           <select id="compare" :value="compare ?? ''" @change="setCompare($event.target.value === '' ? null : +$event.target.value)">
             <option value="">None</option>
-            <option v-for="R in racers" :key="R.slot" :value="R.slot">{{ R.name }}</option>
+            <option v-for="racer in racers" :key="racer.slot" :value="racer.slot">{{ racer.name }}</option>
           </select>
         </label>
       </div>
@@ -82,48 +82,48 @@
           </tr>
         </thead>
         <tbody v-if="vis.timing">
-          <template v-for="{ R, r } in timingRows" :key="R.slot">
+          <template v-for="{ racer, sample } in timingRows" :key="racer.slot">
           <tr tabindex="0" title="Focus this driver"
-              :class="{ focus: R.slot === focus, compare: R.slot === compare }" @click="followRacer(R.slot)" @keydown.enter="followRacer(R.slot)">
-            <td class="pos">{{ r.position }}</td>
-            <td class="ge"><div class="driver"><div><div><span v-if="R.ai" class="font-bold text-green-600" title="AI driver">*</span>{{ R.name }}</div><div class="car">{{ carTxt(R.car) }}</div></div></div></td>
-            <td class="n g">{{ r.lap }}</td>
-            <td class="n ge laptime">{{ fmtMs(r.lap_time_ms) }}</td>
-            <td class="n g">{{ r.speed_kmh == null ? '—' : spd(r.speed_kmh) }}</td>
-            <td class="c gear ge">{{ gearTxt(r.gear) }}</td>
-            <td class="c g ge"><span class="wheels" :title="slipTitle(r.slip)"><i v-for="(bg, w) in wheels(r.slip)" :key="w" :style="{ background: bg }"></i></span></td>
+              :class="{ focus: racer.slot === focus, compare: racer.slot === compare }" @click="followRacer(racer.slot)" @keydown.enter="followRacer(racer.slot)">
+            <td class="pos">{{ sample.position }}</td>
+            <td class="ge"><div class="driver"><div><div><span v-if="racer.ai" class="font-bold text-green-600" title="AI driver">*</span>{{ racer.name }}</div><div class="car">{{ carTxt(racer.car) }}</div></div></div></td>
+            <td class="n g">{{ sample.lap }}</td>
+            <td class="n ge laptime">{{ fmtMs(sample.lap_time_ms) }}</td>
+            <td class="n g">{{ sample.speed_kmh == null ? '—' : spd(sample.speed_kmh) }}</td>
+            <td class="c gear ge">{{ gearTxt(sample.gear) }}</td>
+            <td class="c g ge"><span class="wheels" :title="slipTitle(sample.slip)"><i v-for="(bg, w) in wheels(sample.slip)" :key="w" :style="{ background: bg }"></i></span></td>
             <td v-if="hasDamage" class="g ge">
               <div class="health">
-                <span class="num" :style="{ color: healthColor(r.health) }">{{ r.health == null ? '—' : `${r.health}%` }}</span>
-                <span v-if="r.damage" class="panels" :title="damageTitle(r.damage)" :style="panelColors(r.damage)"></span>
+                <span class="num" :style="{ color: healthColor(sample.health) }">{{ sample.health == null ? '—' : `${sample.health}%` }}</span>
+                <span v-if="sample.damage" class="panels" :title="damageTitle(sample.damage)" :style="panelColors(sample.damage)"></span>
               </div>
             </td>
             <td class="c g ge" @click.stop>
               <span class="pair">
-                <button class="tog" :class="{ on: !hiddenDots.has(R.slot) }" :aria-pressed="!hiddenDots.has(R.slot)" :aria-label="`Show ${R.name}'s dot on the map`"
-                        :title="`${hiddenDots.has(R.slot) ? 'Show' : 'Hide'} ${R.name}'s dot on the map`" @click="flip(hiddenDots, R.slot)"><DotIcon :size="18" /></button>
-                <button class="tog" :class="{ on: !hiddenLines.has(R.slot) }" :aria-pressed="!hiddenLines.has(R.slot)" :aria-label="`Show ${R.name}'s line on the map`"
-                        :title="`${hiddenLines.has(R.slot) ? 'Show' : 'Hide'} ${R.name}'s line on the map`" @click="flip(hiddenLines, R.slot)"><RouteIcon :size="18" /></button>
-                <button class="tog" :class="{ on: labeled.has(R.slot), muted: hiddenDots.has(R.slot) }" :aria-pressed="labeled.has(R.slot)" :aria-label="`Label ${R.name} on the map`"
-                        :title="hiddenDots.has(R.slot) ? `${R.name}'s dot is hidden, so their label is too` : `${labeled.has(R.slot) ? 'Remove' : 'Show'} ${R.name}'s label on the map`" @click="flip(labeled, R.slot)"><TagIcon :size="18" /></button>
+                <button class="tog" :class="{ on: !hiddenDots.has(racer.slot) }" :aria-pressed="!hiddenDots.has(racer.slot)" :aria-label="`Show ${racer.name}'s dot on the map`"
+                        :title="`${hiddenDots.has(racer.slot) ? 'Show' : 'Hide'} ${racer.name}'s dot on the map`" @click="flip(hiddenDots, racer.slot)"><DotIcon :size="18" /></button>
+                <button class="tog" :class="{ on: !hiddenLines.has(racer.slot) }" :aria-pressed="!hiddenLines.has(racer.slot)" :aria-label="`Show ${racer.name}'s line on the map`"
+                        :title="`${hiddenLines.has(racer.slot) ? 'Show' : 'Hide'} ${racer.name}'s line on the map`" @click="flip(hiddenLines, racer.slot)"><RouteIcon :size="18" /></button>
+                <button class="tog" :class="{ on: labeled.has(racer.slot), muted: hiddenDots.has(racer.slot) }" :aria-pressed="labeled.has(racer.slot)" :aria-label="`Label ${racer.name} on the map`"
+                        :title="hiddenDots.has(racer.slot) ? `${racer.name}'s dot is hidden, so their label is too` : `${labeled.has(racer.slot) ? 'Remove' : 'Show'} ${racer.name}'s label on the map`" @click="flip(labeled, racer.slot)"><TagIcon :size="18" /></button>
               </span>
             </td>
             <td class="c" @click.stop>
-              <button v-if="roster[R.slot]" class="caret" :class="{ open: expanded.has(R.slot) }" :aria-expanded="expanded.has(R.slot)"
-                      :aria-label="`Show ${R.name}'s class, tuning, assists and parts`" :title="`${R.name}'s setup`" @click="flip(expanded, R.slot)">
+              <button v-if="roster[racer.slot]" class="caret" :class="{ open: expanded.has(racer.slot) }" :aria-expanded="expanded.has(racer.slot)"
+                      :aria-label="`Show ${racer.name}'s class, tuning, assists and parts`" :title="`${racer.name}'s setup`" @click="flip(expanded, racer.slot)">
                 <svg width="12" height="8" viewBox="0 0 12 8" aria-hidden="true"><path d="M1.5 1.5l4.5 4.5 4.5-4.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" /></svg>
               </button>
             </td>
           </tr>
-          <tr v-if="expanded.has(R.slot) && roster[R.slot]" class="setup">
+          <tr v-if="expanded.has(racer.slot) && roster[racer.slot]" class="setup">
             <td></td>
             <td :colspan="hasDamage ? 9 : 8">
               <dl>
                 <div><dt>Class</dt>
-                  <dd><template v-if="roster[R.slot].class"><b :style="{ color: classLetterColor(classOf(R)[0]) }">{{ classOf(R)[0] }}</b> {{ classOf(R)[1] }}</template><template v-else>—</template></dd></div>
-                <div><dt>Tuning</dt><dd>{{ tuneTxt(roster[R.slot].tuning) }}</dd></div>
-                <div><dt>Assists</dt><dd>{{ formatAssists(roster[R.slot].assists) }}</dd></div>
-                <div><dt>Parts</dt><dd><PartsBadge :parts="roster[R.slot].parts" /></dd></div>
+                  <dd><template v-if="roster[racer.slot].class"><b :style="{ color: classLetterColor(classOf(racer)[0]) }">{{ classOf(racer)[0] }}</b> {{ classOf(racer)[1] }}</template><template v-else>—</template></dd></div>
+                <div><dt>Tuning</dt><dd>{{ tuneTxt(roster[racer.slot].tuning) }}</dd></div>
+                <div><dt>Assists</dt><dd>{{ formatAssists(roster[racer.slot].assists) }}</dd></div>
+                <div><dt>Parts</dt><dd><PartsBadge :parts="roster[racer.slot].parts" /></dd></div>
               </dl>
             </td>
           </tr>
@@ -227,11 +227,11 @@
         <table id="laps">
           <thead><tr><th>Driver</th><th v-for="k in lapSheet.n" :key="k" class="n">L{{ k }}</th><th class="n">Best</th><th class="n">Pos</th></tr></thead>
           <tbody>
-            <tr v-for="(R, i) in racers" :key="R.slot">
-              <td class="clip">{{ R.name }}</td>
-              <td v-for="k in lapSheet.n" :key="k" class="n" :class="{ fastest: R.laps[k - 1] === lapSheet.fastest }">{{ fmtMs(R.laps[k - 1]) }}</td>
-              <td class="n" :class="lapSheet.best(R) === lapSheet.fastest ? 'fastest' : 'best'">{{ fmtMs(lapSheet.best(R)) }}</td>
-              <td class="n pos">{{ roster[R.slot]?.position ?? i + 1 }}</td>
+            <tr v-for="(racer, i) in racers" :key="racer.slot">
+              <td class="clip">{{ racer.name }}</td>
+              <td v-for="k in lapSheet.n" :key="k" class="n" :class="{ fastest: racer.laps[k - 1] === lapSheet.fastest }">{{ fmtMs(racer.laps[k - 1]) }}</td>
+              <td class="n" :class="lapSheet.best(racer) === lapSheet.fastest ? 'fastest' : 'best'">{{ fmtMs(lapSheet.best(racer)) }}</td>
+              <td class="n pos">{{ roster[racer.slot]?.position ?? i + 1 }}</td>
             </tr>
           </tbody>
         </table>
@@ -392,7 +392,7 @@ const PATH_OPTS = [
   { key: 'highlightAll', id: 'highlightall', label: 'Color all laps', choices: ON_OFF },
 ]
 const SPEEDS = [0.25, 0.5, 1, 4, 10]
-const speedOf = r => r.speed_kmh
+const speedOf = sample => sample.speed_kmh
 const UNITS = [['metric', 'Metric'], ['imperial', 'Imperial']]
 const fmtPct = v => `${Math.round(v * 100)}%`
 
@@ -419,7 +419,7 @@ const paths = reactive({ inactive: true, allLaps: false, highlightAll: false })
 const roster = shallowRef([])   // the race row's results_roster, index = slot (stored replays only)
 const expanded = reactive(new Set())   // Live timing rows opened to show their setup
 // "A 450" -> ['A', '450'], the letter colored like everywhere else on the site
-const classOf = R => { const [letter, ...rest] = String(roster.value[R.slot].class).trim().split(/\s+/); return [letter, rest.join(' ')] }
+const classOf = racer => { const [letter, ...rest] = String(roster.value[racer.slot].class).trim().split(/\s+/); return [letter, rest.join(' ')] }
 const tuneTxt = t => { const v = t && [t.suspension, t.gear_ratio, t.differential, t.brake_balance]; return v && !v.some(x => x == null) ? v.join('') : '—' }
 // Fixed color scales, never derived from the race, so a color means the same value in every race.
 const scaleMax = reactive({ slip: 0.5, speed: 200 })
@@ -429,7 +429,7 @@ const hover = ref(null)           // { ri, tt, x, y }: racer index + exact time 
 const chartT = ref(null)          // race time under the pointer on a chart, marked on the map
 // where each charted racer was at that time (the compare racer at their shifted time, as the chart readout shows)
 const chartMarks = computed(() => (chartT.value == null ? [] : chartSeries.value
-  .map(s => ({ ri: racers.value.indexOf(s.R), tt: chartT.value - s.off, color: s.color }))
+  .map(s => ({ ri: racers.value.indexOf(s.racer), tt: chartT.value - s.off, color: s.color }))
   .filter(m => m.tt >= 0 && m.tt <= end.value)))
 const labeled = reactive(new Set()), hiddenLines = reactive(new Set()), hiddenDots = reactive(new Set())   // a hidden dot hides its label too
 const vis = reactive({ timing: true, charts: true, options: true, laps: true, help: false, ...store.get('panels', {}) })
@@ -464,7 +464,7 @@ const fitH = ref(600), barH = ref(60), botH = ref(220)
 
 const racers = computed(() => race.value?.racers ?? [])
 const end = computed(() => race.value?.end ?? 1)
-const bySlot = slot => racers.value.find(R => R.slot === slot)
+const bySlot = slot => racers.value.find(racer => racer.slot === slot)
 const pct = s => `${clamp(s / end.value, 0, 1) * 100}%`
 
 const rootStyle = computed(() => ({ height: `${fitH.value}px`, '--barH': `${barH.value}px`, '--botH': `${botH.value}px`, '--op': opacity.value / 100 }))
@@ -484,7 +484,7 @@ const slipTitle = slip => (slip ? `slip FL ${slip[0]} FR ${slip[1]} RL ${slip[2]
 // Panel damage (stored replays v2): sectors by id, 0 intact .. 1 destroyed (keeps counting past 1). The game's names for 0-6; the rest
 // are unnamed. The top-view box shades each side like the in-game HUD: front/rear are the worse of their pair.
 const SECTORS = ['Front left', 'Front right', 'Rear left', 'Rear right', 'Left side', 'Right side', 'Engine']
-const hasDamage = computed(() => racers.value.some(R => R.rows.some(r => r?.health != null)))
+const hasDamage = computed(() => racers.value.some(racer => racer.rows.some(sample => sample?.health != null)))
 // like the in-game HUD: white when untouched, steadily redder with damage, full red at destroyed (1)
 const dmgColor = v => `color-mix(in srgb, var(--accent) ${Math.round(Math.min(1, Math.max(0, v ?? 0)) * 100)}%, #fff)`
 const panelColors = d => ({
@@ -507,7 +507,7 @@ function load(data, label, focusSlot = 0, rosterRows = []) {
   hover.value = null
   // follow the local player (slot 0 in a collector file) when present, compared with the next racer; else the winner and P2
   focus.value = bySlot(focusSlot) ? focusSlot : racers.value[0].slot
-  compare.value = racers.value.find(R => R.slot !== focus.value)?.slot ?? null
+  compare.value = racers.value.find(racer => racer.slot !== focus.value)?.slot ?? null
   labeled.clear()
   hiddenLines.clear()
   hiddenDots.clear()
@@ -574,24 +574,24 @@ function racersChanged() {
 const flip = (set, slot) => { if (set.has(slot)) set.delete(slot); else set.add(slot) }
 // Header box: all on -> all off, otherwise all on. hiddenLines is "inverted": a racer is on when NOT in it.
 function toggleAll(set, inverted) {
-  const allOn = racers.value.every(R => set.has(R.slot) !== inverted)
-  racers.value.forEach(R => { if (allOn !== inverted) set.delete(R.slot); else set.add(R.slot) })
+  const allOn = racers.value.every(racer => set.has(racer.slot) !== inverted)
+  racers.value.forEach(racer => { if (allOn !== inverted) set.delete(racer.slot); else set.add(racer.slot) })
 }
-const linesOn = computed(() => racers.value.filter(R => !hiddenLines.has(R.slot)).length)
-const dotsOn = computed(() => racers.value.filter(R => !hiddenDots.has(R.slot)).length)
-const labelsOn = computed(() => racers.value.filter(R => labeled.has(R.slot)).length)
+const linesOn = computed(() => racers.value.filter(racer => !hiddenLines.has(racer.slot)).length)
+const dotsOn = computed(() => racers.value.filter(racer => !hiddenDots.has(racer.slot)).length)
+const labelsOn = computed(() => racers.value.filter(racer => labeled.has(racer.slot)).length)
 // the header buttons' look: solid when every racer is on, faded when some are, faint when none are
 const onLevel = n => (racers.value.length && n === racers.value.length ? 'all' : n ? 'some' : 'none')
 
 const timingRows = computed(() => racers.value
-  .map(R => ({ R, r: at(race.value, R, t.value) }))
-  .filter(o => o.r)
-  .sort((a, b) => a.r.position - b.r.position))
+  .map(racer => ({ racer, sample: at(race.value, racer, t.value) }))
+  .filter(o => o.sample)
+  .sort((a, b) => a.sample.position - b.sample.position))
 
 const lapSheet = computed(() => ({
-  n: Math.max(0, ...racers.value.map(R => R.laps.length)),
-  fastest: Math.min(...racers.value.flatMap(R => R.laps)),
-  best: R => (R.laps.length ? Math.min(...R.laps) : null),
+  n: Math.max(0, ...racers.value.map(racer => racer.laps.length)),
+  fastest: Math.min(...racers.value.flatMap(racer => racer.laps)),
+  best: racer => (racer.laps.length ? Math.min(...racer.laps) : null),
 }))
 // lap ticks on the scrubber, at the focus racer's lap starts
 const lapTicks = computed(() => (race.value && bySlot(focus.value) ? lapCrossings(race.value, bySlot(focus.value)) : []))
@@ -615,7 +615,7 @@ function setCamera(mode) {
 // ---------------------------------------------------------------- charts and chart shift
 const chartSeries = computed(() => [focus.value, compare.value]
   .filter(slot => slot != null && bySlot(slot))
-  .map((slot, k) => ({ R: bySlot(slot), color: k ? '--s2' : '--s1', off: k ? shift.value : 0, width: k ? 1.4 : 2.2 })))
+  .map((slot, k) => ({ racer: bySlot(slot), color: k ? '--s2' : '--s1', off: k ? shift.value : 0, width: k ? 1.4 : 2.2 })))
 const shiftLimit = computed(() => Math.ceil(end.value / 2))
 const setShift = v => { shift.value = clamp(Math.round(v * 10) / 10, -shiftLimit.value, shiftLimit.value) }
 const matchTitle = ref('Shift the compare racer so their start of your current lap lines up with yours')
@@ -647,16 +647,16 @@ const onHover = (hit, x, y) => { hover.value = hit ? { ...hit, x, y } : null }
 // the map's hover card, estimated between samples like the lines
 const card = computed(() => {
   if (!hover.value || !race.value) return null
-  const { ri, tt, x, y } = hover.value, R = racers.value[ri], r = at(race.value, R, tt), w = root.value.clientWidth
+  const { ri, tt, x, y } = hover.value, racer = racers.value[ri], sample = at(race.value, racer, tt), w = root.value.clientWidth
   return {
-    name: R.name,
-    r,
+    name: racer.name,
+    sample,
     rows: [
       ['Race time', fmtT2(tt)],
-      ['Lap', r.lap],
-      ['In lap', r.lap_time_ms > 0 ? fmtT2(r.lap_time_ms / 1000) : '—'],
-      ['Speed', fmtSpeed(r.speed_kmh)],
-      ['Gear', gearTxt(r.gear)],
+      ['Lap', sample.lap],
+      ['In lap', sample.lap_time_ms > 0 ? fmtT2(sample.lap_time_ms / 1000) : '—'],
+      ['Speed', fmtSpeed(sample.speed_kmh)],
+      ['Gear', gearTxt(sample.gear)],
     ],
     style: { left: `${x + 16 + 220 > w ? x - 236 : x + 16}px`, top: `${clamp(y - 20, 8, fitH.value - 200)}px` },
   }
