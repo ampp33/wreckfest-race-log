@@ -9,7 +9,7 @@
 -- block at the bottom of this file spells them out explicitly.
 create schema if not exists wf1;
 
--- Tracks: shared catalogue (no user_id — same set for everyone).
+-- Tracks: shared catalog (no user_id — same set for everyone).
 create table if not exists wf1.tracks (
     id uuid primary key default gen_random_uuid(),
     name text not null unique,
@@ -27,7 +27,7 @@ create table if not exists wf1.track_variations (
     unique (track_id, slug)
 );
 
--- Vehicles: shared catalogue.
+-- Vehicles: shared catalog.
 create table if not exists wf1.vehicles (
     id uuid primary key default gen_random_uuid(),
     name text not null unique,
@@ -332,7 +332,7 @@ alter table wf1.vehicles enable row level security;
 alter table wf1.races enable row level security;
 alter table wf1.goals enable row level security;
 
--- Catalogue tables: anyone can read, signed in or not — the community pages
+-- Catalog tables: anyone can read, signed in or not — the community pages
 -- are public and need track/vehicle names.
 -- Postgres 15 has no `create policy if not exists`, so we drop-then-create
 -- to keep this script safe to re-run.
@@ -445,12 +445,12 @@ create policy "variation_annotations delete own"
     using ((select auth.uid()) = user_id and not (select wf1.is_banned(auth.uid())));
 
 -- =====================================================================
--- Catalogue seed (tracks, variations, vehicles) lives in supabase/seed.sql.
+-- Catalog seed (tracks, variations, vehicles) lives in supabase/seed.sql.
 -- Run that file separately after this one. It is idempotent.
 -- =====================================================================
 
 -- =====================================================================
--- Admin: roles catalogue and user_roles joining table
+-- Admin: roles catalog and user_roles joining table
 -- (No user_profiles table — email is read directly from auth.users
 --  inside security definer RPCs.)
 -- =====================================================================
@@ -468,7 +468,7 @@ begin
 end
 $$;
 
--- Roles catalogue: the set of valid roles.
+-- Roles catalog: the set of valid roles.
 create table if not exists wf1.roles (
     id          uuid primary key default gen_random_uuid(),
     name        text not null unique,
@@ -1402,6 +1402,16 @@ $$;
 
 grant execute on function wf1.get_total_race_count to anon, authenticated;
 
+create or replace function wf1.get_total_user_count()
+returns bigint
+language sql
+security definer stable set search_path = wf1
+as $$
+    select count(*) from auth.users
+$$;
+
+grant execute on function wf1.get_total_user_count to anon, authenticated;
+
 -- =====================================================================
 -- Community leaderboards. Plain SQL over races, run as the caller (security
 -- invoker, the default) rather than as definer: the "races select own or
@@ -1436,6 +1446,32 @@ as $$
 $$;
 
 grant execute on function wf1.get_most_races_leaderboard to anon, authenticated;
+
+-- Every driver with a few stats, for the community Users page. Runs as the
+-- caller, so the profiles/races select policies hide private drivers.
+create or replace function wf1.get_public_users()
+returns table(
+    user_id        uuid,
+    display_name   text,
+    joined_at      timestamptz,
+    race_count     bigint,
+    last_race_at   timestamptz,
+    top_server     text
+)
+language sql
+stable set search_path = wf1
+as $$
+    select p.user_id, p.display_name, p.created_at,
+           count(r.id),
+           max(r.datetime),
+           mode() within group (order by r.server_name) filter (where r.server_name is not null)
+    from wf1.profiles p
+    left join wf1.races r on r.user_id = p.user_id
+    group by p.user_id, p.display_name, p.created_at
+    order by lower(p.display_name)
+$$;
+
+grant execute on function wf1.get_public_users to anon, authenticated;
 
 -- Plugin heartbeat: the telemetry plugin pings heartbeat_wf1 every ~30s
 -- while the game runs, so "online now" doesn't have to wait for a race to

@@ -2,7 +2,8 @@
 // racer, and how were they doing, at time t". Pure functions, no DOM; RaceReplayPage renders, replayMap draws.
 //
 // File: { track, samples: [{ t, racers: [{ slot, name, car, lap, position, lap_time_ms, last_lap_ms,
-//         x, y, z, speed_kmh, gear, slip: [FL, FR, RL, RR] }] }] }, one sample a second.
+//         x, y, z, speed_kmh, gear, slip: [FL, FR, RL, RR], health?, damage? }] }] }, one sample a second.
+//         health: 0-100; damage: per sector 0 intact .. 1+ destroyed (see fromStored); both from stored v2 only.
 
 export const SUB = 6   // curve points per recorded second
 
@@ -133,10 +134,12 @@ export function lapStart(race, R, L) {
 //
 // Version 1: t_ms = race clock at each sample (about one a second); racers[i] is results_roster[i] (names, cars
 // come from the race row); each second's lap and time into lap are rebuilt from the clock and the lap times.
-// Positions are decimetres, slip whole percent per wheel.
+// Positions are decimeters, slip whole percent per wheel.
+// Version 2 adds per sample `hp` (health, whole percent) and `dmg` (damage per sector, whole percent, in sector
+// order: front left, front right, rear left, rear right, side left, side right, engine, then unnamed ones).
 export function fromStored(file, raceRow) {
   const version = file?.version
-  if (version !== 1 || !Array.isArray(file.t_ms) || !Array.isArray(file.racers)) {
+  if ((version !== 1 && version !== 2) || !Array.isArray(file.t_ms) || !Array.isArray(file.racers)) {
     throw new Error(`replay format ${version} isn't one this page can read; try reloading for a newer version of the site`)
   }
   const roster = raceRow.results_roster || []
@@ -153,6 +156,7 @@ export function fromStored(file, raceRow) {
         slot, name: entry.name ?? `Racer ${slot + 1}`, car: entry.car ?? '', lap: done + 1, position: R.pos[k],
         lap_time_ms: clock - (ends[done - 1] ?? 0), last_lap_ms: R.laps_ms[done - 1] ?? 0,
         x: R.x[k] / 10, y: R.y[k] / 10, z: R.z[k] / 10, speed_kmh: R.kmh[k], gear: R.gear[k], slip: R.slip[k]?.map(v => v / 100),
+        health: R.hp?.[k] ?? null, damage: R.dmg?.[k]?.map(v => v / 100) ?? null,
       }]
     }),
   }))

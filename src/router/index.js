@@ -22,6 +22,7 @@ const NewsPage = () => import('../pages/NewsPage.vue')
 const NotificationsPage = () => import('../pages/NotificationsPage.vue')
 const AdminNotificationsPage = () => import('../pages/AdminNotificationsPage.vue')
 const LeaderboardPage = () => import('../pages/LeaderboardPage.vue')
+const CommunityUsersPage = () => import('../pages/CommunityUsersPage.vue')
 const CommunityStatsPage = () => import('../pages/CommunityStatsPage.vue')
 const RaceReplayPage = () => import('../pages/RaceReplayPage.vue')
 
@@ -63,6 +64,7 @@ const routes = [
   // Community: every public driver's races. Same components as a driver's
   // pages, switched into community mode by meta.scope.
   { path: '/community/leaderboard', name: 'community-leaderboard', component: LeaderboardPage, meta: { public: true, scope: 'community' } },
+  { path: '/community/users', name: 'community-users', component: CommunityUsersPage, meta: { public: true, scope: 'community' } },
   { path: '/community/stats', name: 'community-stats', component: CommunityStatsPage, meta: { public: true, scope: 'community' } },
   { path: '/community/tracks', name: 'community-tracks', component: TrackListPage, meta: { public: true, scope: 'community' } },
   { path: '/community/track/:trackSlug/:variationSlug', name: 'community-track-detail', component: TrackDetailPage, meta: { public: true, scope: 'community' } },

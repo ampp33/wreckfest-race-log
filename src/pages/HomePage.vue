@@ -31,6 +31,10 @@
           Track every race.<br><em class="font-heading font-normal tracking-normal signal text-brand-accent dark:text-brand-accent-dark">Sharpen your skills.</em>
         </h1>
         <h2 v-if="totalRaceCount" class="leading-[0.9] text-display-sm text-brand-text dark:text-brand-text-dark mt-8">
+          <template v-if="totalUserCount">
+            <span class="font-display font-black tracking-tightest text-brand-accent dark:text-brand-accent-dark">{{ totalUserCount.toLocaleString() }}</span>
+            <span class="font-display font-bold tracking-tightest"> users, </span>
+          </template>
           <span class="font-display font-black tracking-tightest text-brand-accent dark:text-brand-accent-dark">{{ totalRaceCount.toLocaleString() }}</span>
           <span class="font-display font-bold tracking-tightest"> races logged, and counting.</span>
         </h2>
@@ -208,7 +212,7 @@ import HomeGapTiles from '../components/HomeGapTiles.vue'
 import HomeRacesTable from '../components/HomeRacesTable.vue'
 import HomeStatsPreview from '../components/HomeStatsPreview.vue'
 import { races, flagshipRaceIndex, flagshipGoal, statsPreview } from '../data/homePageDemoData.js'
-import { getTotalRaceCount } from '../services/publicStatsService.js'
+import { getTotalRaceCount, getTotalUserCount } from '../services/publicStatsService.js'
 
 export default {
   name: 'HomePage',
@@ -226,6 +230,9 @@ export default {
     getTotalRaceCount()
       .then(count => { this.totalRaceCount = count })
       .catch(() => {})
+    getTotalUserCount()
+      .then(count => { this.totalUserCount = count })
+      .catch(() => {})
   },
   beforeUnmount() {
     document.getElementById('app').classList.remove('has-hero-car-bg')
@@ -236,7 +243,8 @@ export default {
       flagshipRaceIndex,
       flagshipGoal,
       statsPreview,
-      totalRaceCount: null
+      totalRaceCount: null,
+      totalUserCount: null
     }
   }
 }

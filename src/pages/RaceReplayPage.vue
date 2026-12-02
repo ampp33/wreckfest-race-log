@@ -60,34 +60,66 @@
       <table id="timing">
         <thead>
           <tr>
-            <th>P</th><th>Driver</th><th class="n">Lap</th><th class="n">In lap</th><th class="n">Last</th><th class="n">{{ speedUnit }}</th><th class="n">G</th>
-            <th title="Wheel slip: fronts on top, rears below">Grip</th>
+            <th>P</th><th>Driver</th><th class="n">Lap</th>
+            <th class="c" title="Time into the current lap"><StopwatchIcon /><span class="sr-only">In lap</span></th>
+            <th class="n">{{ speedUnit }}</th>
+            <th class="c" title="Gear"><ShifterIcon /><span class="sr-only">Gear</span></th>
+            <th class="c" title="Grip: wheel slip, fronts on top, rears below"><TractionIcon /><span class="sr-only">Grip</span></th>
+            <th v-if="hasDamage" class="c" title="Health left, and panel damage seen from above with the front at the top">
+              <HealthIcon /><span class="sr-only">Health and damage</span>
+            </th>
             <th class="c" title="Show this racer's line on the map">
               <label class="colall"><input id="allLines" type="checkbox" :checked="racers.length > 0 && linesOn === racers.length"
                      :indeterminate="linesOn > 0 && linesOn < racers.length" aria-label="Show every racer's line" @change="toggleAll(hiddenLines, true)">Line</label>
             </th>
             <th class="c" title="Show this racer's name, speed and slip on the map">
               <label class="colall"><input id="allLabels" type="checkbox" :checked="racers.length > 0 && labelsOn === racers.length"
-                     :indeterminate="labelsOn > 0 && labelsOn < racers.length" aria-label="Label every racer on the map" @change="toggleAll(labelled, false)">Label</label>
+                     :indeterminate="labelsOn > 0 && labelsOn < racers.length" aria-label="Label every racer on the map" @change="toggleAll(labeled, false)">Label</label>
             </th>
+            <th></th>
           </tr>
         </thead>
         <tbody v-if="vis.timing">
-          <tr v-for="{ R, r } in timingRows" :key="R.slot" tabindex="0" title="Focus this driver"
+          <template v-for="{ R, r } in timingRows" :key="R.slot">
+          <tr tabindex="0" title="Focus this driver"
               :class="{ focus: R.slot === focus, compare: R.slot === compare }" @click="followRacer(R.slot)" @keydown.enter="followRacer(R.slot)">
             <td class="pos">{{ r.position }}</td>
             <td><div class="driver"><div><div>{{ R.name }}</div><div class="car">{{ carTxt(R.car) }}</div></div></div></td>
             <td class="n">{{ r.lap }}</td>
             <td class="n">{{ fmtMs(r.lap_time_ms) }}</td>
-            <td class="n">{{ fmtMs(r.last_lap_ms) }}</td>
             <td class="n">{{ r.speed_kmh == null ? '—' : spd(r.speed_kmh) }}</td>
-            <td class="n gear">{{ gearTxt(r.gear) }}</td>
-            <td><span class="wheels" :title="slipTitle(r.slip)"><i v-for="(bg, w) in wheels(r.slip)" :key="w" :style="{ background: bg }"></i></span></td>
+            <td class="c gear">{{ gearTxt(r.gear) }}</td>
+            <td class="c"><span class="wheels" :title="slipTitle(r.slip)"><i v-for="(bg, w) in wheels(r.slip)" :key="w" :style="{ background: bg }"></i></span></td>
+            <td v-if="hasDamage">
+              <div class="health">
+                <span class="num" :style="{ color: healthColor(r.health) }">{{ r.health == null ? '—' : `${r.health}%` }}</span>
+                <span v-if="r.damage" class="panels" :title="damageTitle(r.damage)" :style="panelColors(r.damage)"></span>
+              </div>
+            </td>
             <td class="c" @click.stop><input type="checkbox" :checked="!hiddenLines.has(R.slot)" :aria-label="`Show ${R.name}'s line on the map`"
                        :title="`Show ${R.name}'s line on the map`" @change="flip(hiddenLines, R.slot)"></td>
-            <td class="c" @click.stop><input type="checkbox" :checked="labelled.has(R.slot)" :aria-label="`Label ${R.name} on the map`"
-                       :title="`Label ${R.name} on the map`" @change="flip(labelled, R.slot)"></td>
+            <td class="c" @click.stop><input type="checkbox" :checked="labeled.has(R.slot)" :aria-label="`Label ${R.name} on the map`"
+                       :title="`Label ${R.name} on the map`" @change="flip(labeled, R.slot)"></td>
+            <td class="c" @click.stop>
+              <button v-if="roster[R.slot]" class="caret" :class="{ open: expanded.has(R.slot) }" :aria-expanded="expanded.has(R.slot)"
+                      :aria-label="`Show ${R.name}'s class, tuning, assists and parts`" :title="`${R.name}'s setup`" @click="flip(expanded, R.slot)">
+                <svg width="12" height="8" viewBox="0 0 12 8" aria-hidden="true"><path d="M1.5 1.5l4.5 4.5 4.5-4.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+              </button>
+            </td>
           </tr>
+          <tr v-if="expanded.has(R.slot) && roster[R.slot]" class="setup">
+            <td></td>
+            <td :colspan="hasDamage ? 10 : 9">
+              <dl>
+                <div><dt>Class</dt>
+                  <dd><template v-if="roster[R.slot].class"><b :style="{ color: classLetterColor(classOf(R)[0]) }">{{ classOf(R)[0] }}</b> {{ classOf(R)[1] }}</template><template v-else>—</template></dd></div>
+                <div><dt>Tuning</dt><dd>{{ tuneTxt(roster[R.slot].tuning) }}</dd></div>
+                <div><dt>Assists</dt><dd>{{ formatAssists(roster[R.slot].assists) }}</dd></div>
+                <div><dt>Parts</dt><dd><PartsBadge :parts="roster[R.slot].parts" /></dd></div>
+              </dl>
+            </td>
+          </tr>
+          </template>
         </tbody>
       </table>
       <p class="note" style="padding:8px 14px">Click a driver to follow them. Line and Label show their line and name tag on the map.</p>
@@ -113,14 +145,14 @@
               <button v-for="[v, l] in CAMERAS" :key="v" :class="{ on: camMode === v }" @click="setCamera(v)">{{ l }}</button>
             </div>
           </div>
-          <div class="field"><span class="ov">Colour lines by<InfoTip :text="HELP.trace" /></span>
-            <div id="tracemode" class="grid2" role="group" aria-label="Colour lines by">
+          <div class="field"><span class="ov">Color lines by<InfoTip :text="HELP.trace" /></span>
+            <div id="tracemode" class="grid2" role="group" aria-label="Color lines by">
               <button v-for="[v, l] in TRACES" :key="v" :class="{ on: traceMode === v }" @click="traceMode = v">{{ l }}</button>
             </div>
           </div>
-          <div class="field"><span class="ov">Grey lines<InfoTip :text="HELP.grey" /></span>
-            <div id="greylines" class="grid2" role="group" aria-label="Grey lines (other laps and the track outline)">
-              <button v-for="[v, l] in [[true, 'Show'], [false, 'Hide']]" :key="l" :class="{ on: greyLines === v }" @click="greyLines = v">{{ l }}</button>
+          <div v-for="o in PATH_OPTS" :key="o.key" class="field"><span class="ov">{{ o.label }}<InfoTip :text="HELP[o.key]" /></span>
+            <div :id="o.id" class="grid2" role="group" :aria-label="o.label">
+              <button v-for="[v, l] in o.choices" :key="l" :class="{ on: paths[o.key] === v }" @click="paths[o.key] = v">{{ l }}</button>
             </div>
           </div>
           <div class="field"><span class="ov">Elevation<InfoTip :text="HELP.elevation" /></span>
@@ -139,50 +171,59 @@
         <div class="legend">
           <span class="ov">Line Appearance</span>
           <label class="field" for="tracemax">
-            <span class="ov">Darkest colour at · <b class="fg">{{ scaleLabel }}</b><InfoTip :text="HELP.scale" /></span>
+            <span class="ov">Darkest color at · <b class="fg">{{ scaleLabel }}</b><InfoTip :text="HELP.scale" /></span>
             <input id="tracemax" v-model.number="scaleMax[traceMode]" type="range" v-bind="scaleRange"
-                   :aria-label="`${traceMode === 'slip' ? 'Slip' : 'Speed'} shown at full colour`"
+                   :aria-label="`${traceMode === 'slip' ? 'Slip' : 'Speed'} shown at full color`"
                    :style="fill(scaleMax[traceMode], scaleRange.min, scaleRange.max)">
           </label>
           <div id="maplegend" class="stack">
-            <span class="ov">Lines coloured by {{ traceMode }} value</span>
+            <span class="ov">Lines colored by {{ traceMode }} value</span>
             <div v-for="row in legendRows" :key="row.slot" class="lrow">
               <div class="who"><span class="key" :style="{ background: `var(${row.color})` }"></span><span>{{ row.name }}</span></div>
               <span class="ramp" :class="{ two: row.color === '--s2' }"></span>
               <div class="ends"><span>{{ traceMode === 'slip' ? 'Grip' : `0 ${speedUnit}` }}</span><span>{{ scaleEnd }}</span></div>
             </div>
-            <div class="foot">{{ greyLines ? "Only each racer's current lap is coloured; the rest of the track is grey." : "Only each racer's current lap is shown." }}{{ elevation !== 1 ? ` Elevation is shown ${elevation}× real.` : '' }}</div>
+            <div class="foot">{{ legendFoot }}{{ elevation !== 1 ? ` Elevation is shown ${elevation}× real.` : '' }}</div>
           </div>
-        </div>
-        <div class="legend">
-          <span class="ov">Controls</span>
-          <dl class="help">
-            <dt>Drag</dt><dd>Rotate</dd>
-            <dt>Shift-drag</dt><dd>Pan</dd>
-            <dt>Scroll</dt><dd>Zoom</dd>
-            <dt>Hover a line</dt><dd>That moment's details</dd>
-            <dt>Space</dt><dd>Play / pause</dd>
-            <dt class="arrows" aria-label="Left / Right arrow keys"><ArrowIcon /> / <ArrowIcon right /></dt><dd>Back / forward 5 s</dd>
-            <dt>Double-click</dt><dd>A panel's title puts it back</dd>
-          </dl>
         </div>
       </div>
     </section>
 
-    <section id="pLaps" ref="lapsEl" class="glass float" :class="{ off: !vis.laps, dragging: dragging === 'laps' }"
-             :style="panelStyle('laps')" aria-label="Lap times">
-      <div class="ph" title="Drag to move · double-click to put back" @pointerdown="startDrag('laps', $event)" @dblclick="unpin('laps', $event)">
-        <span class="grip"><GripIcon /><span class="ov">Lap times</span></span>
-        <button aria-label="Hide lap times" @click="vis.laps = false">×</button>
+    <section id="pHelp" ref="helpEl" class="glass float" :class="{ off: !vis.help, dragging: dragging === 'help' }"
+             :style="panelStyle('help')" aria-label="Help">
+      <div class="ph" title="Drag to move · double-click to put back" @pointerdown="startDrag('help', $event)" @dblclick="unpin('help', $event)">
+        <span class="grip"><GripIcon /><span class="ov">Help</span></span>
+        <button aria-label="Hide help" @click="vis.help = false">×</button>
       </div>
-      <div style="margin:0 -14px">
+      <div class="legend">
+      <span class="ov">Controls</span>
+      <dl class="help">
+        <dt>Drag</dt><dd>Rotate</dd>
+        <dt>Shift-drag</dt><dd>Pan</dd>
+        <dt>Scroll</dt><dd>Zoom</dd>
+        <dt>Hover a line</dt><dd>That moment's details</dd>
+        <dt>Space</dt><dd>Play / pause</dd>
+        <dt class="arrows" aria-label="Left / Right arrow keys"><ArrowIcon /> / <ArrowIcon right /></dt><dd>Back / forward 5 s</dd>
+        <dt>Double-click</dt><dd>A panel's title puts it back</dd>
+      </dl>
+      </div>
+    </section>
+
+    <section id="pLaps" ref="lapsEl" class="glass float" :class="{ off: !vis.laps, dragging: dragging === 'laps' }"
+             :style="panelStyle('laps')" aria-label="Final results">
+      <div class="ph" title="Drag to move · double-click to put back" @pointerdown="startDrag('laps', $event)" @dblclick="unpin('laps', $event)">
+        <span class="grip"><GripIcon /><span class="ov">Final results</span></span>
+        <button aria-label="Hide final results" @click="vis.laps = false">×</button>
+      </div>
+      <div class="lapscroll">
         <table id="laps">
-          <thead><tr><th>Driver</th><th v-for="k in lapSheet.n" :key="k" class="n">L{{ k }}</th><th class="n">Best</th></tr></thead>
+          <thead><tr><th>Driver</th><th v-for="k in lapSheet.n" :key="k" class="n">L{{ k }}</th><th class="n">Best</th><th class="n">Pos</th></tr></thead>
           <tbody>
-            <tr v-for="R in racers" :key="R.slot">
+            <tr v-for="(R, i) in racers" :key="R.slot">
               <td class="clip">{{ R.name }}</td>
               <td v-for="k in lapSheet.n" :key="k" class="n" :class="{ fastest: R.laps[k - 1] === lapSheet.fastest }">{{ fmtMs(R.laps[k - 1]) }}</td>
               <td class="n" :class="lapSheet.best(R) === lapSheet.fastest ? 'fastest' : 'best'">{{ fmtMs(lapSheet.best(R)) }}</td>
+              <td class="n pos">{{ roster[R.slot]?.position ?? i + 1 }}</td>
             </tr>
           </tbody>
         </table>
@@ -207,9 +248,9 @@
           </div>
         </div>
         <span v-if="race" id="duration" class="num muted">{{ fmtT(race.end) }}</span>
-        <span id="speeds" class="seg" role="group" aria-label="Playback speed">
-          <button v-for="s in SPEEDS" :key="s" :class="{ on: speed === s }" :title="s === 1 ? 'Play at real speed' : `Play ${s}× faster than real time`" @click="speed = s">{{ s }}×</button>
-        </span>
+        <select id="speeds" v-model.number="speed" aria-label="Playback speed" title="Playback speed (1× is real time)">
+          <option v-for="s in SPEEDS" :key="s" :value="s">{{ s }}×</option>
+        </select>
       </div>
       <div v-if="vis.charts" id="chartsWrap">
         <div class="row" style="margin-top:10px">
@@ -240,6 +281,9 @@
 <script setup>
 import { ref, reactive, shallowRef, computed, watch, watchEffect, nextTick, onMounted, onBeforeUnmount, h } from 'vue'
 import ReplayChart from '../components/ReplayChart.vue'
+import PartsBadge from '../components/PartsBadge.vue'
+import { classLetterColor } from '../utils/piInfo.js'
+import { formatAssists } from '../utils/assistsFormat.js'
 import { useRoute } from 'vue-router'
 import { buildRace, fromStored, at, lapCrossings, lapStart, maxSlip, fmtT, fmtT2, fmtMs, gearTxt, carTxt, clamp } from '../utils/raceReplay.js'
 import { getRace } from '../services/raceService.js'
@@ -254,6 +298,37 @@ const GripIcon = () => h('svg', { width: 10, height: 14, viewBox: '0 0 10 14', '
 const ArrowIcon = ({ right }) => h('svg', { width: 18, height: 14, viewBox: '0 0 18 14', 'aria-hidden': 'true', style: right ? null : 'transform: scaleX(-1)' },
   h('path', { d: 'M2 7h13M10 2l5 5-5 5', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }))
 ArrowIcon.props = { right: Boolean }   // Boolean, so a bare `right` attribute counts as true
+
+// Live timing header icons, 22 px in the header's text color
+const headerIcon = children => h('svg', { width: 22, height: 22, viewBox: '0 0 16 16', 'aria-hidden': 'true', class: 'hicon' }, children)
+const StopwatchIcon = () => headerIcon(h('g', { fill: 'none', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linecap': 'round' }, [
+  h('circle', { cx: 8, cy: 9.5, r: 5.25 }),
+  h('path', { d: 'M6.5 1.75h3M8 1.75v2.5M8 9.5V6.75M12.25 4.75l1-1' }),
+]))
+// a six-speed H pattern: three gates joined across the middle, a knob at each gear
+const ShifterIcon = () => headerIcon([
+  h('path', { d: 'M3 3v10M8 3v10M13 3v10M3 8h10', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5 }),
+  ...[3, 8, 13].flatMap(x => [3, 13].map(y => h('circle', { cx: x, cy: y, r: 1.6, fill: 'currentColor' }))),
+])
+// the dashboard traction symbol: a car from the front (headlights cut out) over two wavy skid marks
+// drawn in y 2.6-13.3, then centered and scaled to fill the box like the other icons
+const TractionIcon = () => headerIcon(h('g', { transform: 'translate(8 8) scale(1.2) translate(-8 -7.95)' }, [
+  h('path', {
+    'fill-rule': 'evenodd', fill: 'currentColor',
+    d: 'M5.4 2.6h5.2l1.5 3.2h1.1v1.1h-.6v2.7H3.4V6.9h-.6V5.8h1.1z' + 'M6 3.6h4l1 2.2H5z' +
+       'M4.3 7.2h1.8v.9H4.3zM9.9 7.2h1.8v.9H9.9z',
+  }),
+  h('path', {
+    d: 'M5.2 10.6c-1.7.8 1.1 1.5-.9 2.7M10.8 10.6c1.7.8-1.1 1.5.9 2.7',
+    fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round',
+  }),
+]))
+// a filled heart with a plus cut out of its middle
+const HealthIcon = () => headerIcon(h('path', {
+  'fill-rule': 'evenodd', fill: 'currentColor',
+  d: 'M8 14.25S1.75 10.4 1.75 5.9A3.4 3.4 0 0 1 8 4a3.4 3.4 0 0 1 6.25 1.9C14.25 10.4 8 14.25 8 14.25z' +
+     'M7.2 5.9h1.6v1.8h1.8v1.6H8.8v1.8H7.2V9.3H5.4V7.7h1.8z',
+}))
 
 // Map options' (i) icons: one shared tooltip on the page, since the scrolling panel would clip one drawn inside it
 const info = ref(null)
@@ -278,13 +353,20 @@ const SHOW = [
   { key: 'timing', id: 'vTiming', label: 'Timing' },
   { key: 'charts', id: 'vCharts', label: 'Charts' },
   { key: 'options', id: 'vOptions', label: 'Options' },
-  { key: 'laps', id: 'vLaps', label: 'Lap times' },
+  { key: 'laps', id: 'vLaps', label: 'Final results' },
   { key: 'labels', id: 'vLabels', label: 'Map labels' },
+  { key: 'help', id: 'vHelp', label: 'Help' },
 ]
 const CAMERAS = [['free', 'Free'], ['follow', 'Follow'], ['chase', 'Chase']]
 const TRACES = [['slip', 'Slip'], ['speed', 'Speed']]
 const ELEVATIONS = [[1, 'Real'], [3, '3×'], [6, '6×']]
-const SPEEDS = [1, 4, 10]
+const SHOW_HIDE = [[true, 'Show'], [false, 'Hide']], ON_OFF = [[true, 'On'], [false, 'Off']]
+const PATH_OPTS = [
+  { key: 'inactive', id: 'inactivepaths', label: 'Inactive racer paths', choices: SHOW_HIDE },
+  { key: 'allLaps', id: 'alllaps', label: 'Show all laps', choices: ON_OFF },
+  { key: 'highlightAll', id: 'highlightall', label: 'Color all laps', choices: ON_OFF },
+]
+const SPEEDS = [0.25, 0.5, 1, 4, 10]
 const speedOf = r => r.speed_kmh
 const UNITS = [['metric', 'Metric'], ['imperial', 'Imperial']]
 const fmtPct = v => `${Math.round(v * 100)}%`
@@ -305,8 +387,16 @@ const loadMsg = ref('No race loaded'), loadError = ref('')
 const t = ref(0), playing = ref(false), speed = ref(1)
 const focus = ref(null), compare = ref(null)   // slots
 const traceMode = ref('slip')
-const greyLines = ref(true)   // the faint lines: every shown racer's other laps, which also draw the track outline
-// Fixed colour scales, never derived from the race, so a colour means the same value in every race.
+// which paths the map draws besides the focus/compare racers' current laps:
+// inactive = everyone else's whole path in gray (which also outlines the track),
+// allLaps = focus/compare's other laps in gray, highlightAll = focus/compare's every lap in color
+const paths = reactive({ inactive: true, allLaps: false, highlightAll: false })
+const roster = shallowRef([])   // the race row's results_roster, index = slot (stored replays only)
+const expanded = reactive(new Set())   // Live timing rows opened to show their setup
+// "A 450" -> ['A', '450'], the letter colored like everywhere else on the site
+const classOf = R => { const [letter, ...rest] = String(roster.value[R.slot].class).trim().split(/\s+/); return [letter, rest.join(' ')] }
+const tuneTxt = t => { const v = t && [t.suspension, t.gear_ratio, t.differential, t.brake_balance]; return v && !v.some(x => x == null) ? v.join('') : '—' }
+// Fixed color scales, never derived from the race, so a color means the same value in every race.
 const scaleMax = reactive({ slip: 0.5, speed: 200 })
 const elevation = ref(3), camMode = ref('free')
 const shift = ref(0)              // seconds added to the compare racer's times, on the charts only
@@ -316,8 +406,8 @@ const chartT = ref(null)          // race time under the pointer on a chart, mar
 const chartMarks = computed(() => (chartT.value == null ? [] : chartSeries.value
   .map(s => ({ ri: racers.value.indexOf(s.R), tt: chartT.value - s.off, color: s.color }))
   .filter(m => m.tt >= 0 && m.tt <= end.value)))
-const labelled = reactive(new Set()), hiddenLines = reactive(new Set())
-const vis = reactive({ timing: true, charts: true, options: true, laps: true, labels: true, ...store.get('panels', {}) })
+const labeled = reactive(new Set()), hiddenLines = reactive(new Set())
+const vis = reactive({ timing: true, charts: true, options: true, laps: true, labels: true, help: false, ...store.get('panels', {}) })
 const opacity = ref(store.get('opacity', 55))
 const units = ref(store.get('units', 'metric'))
 watch(units, v => store.set('units', v))
@@ -326,22 +416,24 @@ const speedUnit = computed(() => (units.value === 'imperial' ? 'mph' : 'km/h'))
 const spd = kmh => Math.round(units.value === 'imperial' ? kmh / 1.609344 : kmh)
 const fmtSpeed = kmh => `${spd(kmh)} ${speedUnit.value}`
 const HELP = computed(() => ({   // fixed HTML (rendered with v-html), <b> marks the option names; computed so the units follow the setting
-  focus: 'The racer everything centres on. Their current lap is drawn in <b>red</b>, and the <b>Follow</b> and <b>Chase</b> cameras track their car.',
-  compare: "A second racer to measure against. Their current lap is drawn in <b>grey</b> under the focus racer's, and both show in the charts.",
+  focus: 'The racer everything centers on. Their current lap is drawn in <b>red</b>, and the <b>Follow</b> and <b>Chase</b> cameras track their car.',
+  compare: "A second racer to measure against. Their current lap is drawn in <b>gray</b> under the focus racer's, and both show in the charts.",
   units: 'Show speeds in <b>km/h</b> (Metric) or <b>mph</b> (Imperial).',
-  camera: '<b>Free:</b> move the view yourself.\n<b>Follow:</b> keep the focus car centred.\n<b>Chase:</b> sit behind the focus car and turn with it.',
+  camera: '<b>Free:</b> move the view yourself.\n<b>Follow:</b> keep the focus car centered.\n<b>Chase:</b> sit behind the focus car and turn with it.',
   trace: `Shade the focus and compare lines by <b>wheel slip</b> (how much the tires are sliding) or by <b>speed</b> (${speedUnit.value}).`,
-  grey: "<b>Show</b> every racer's whole path in grey, which also outlines the track. <b>Hide</b> to see only the current laps.",
+  inactive: "<b>Show</b> the whole path of every racer other than the focus and compare racers in gray, which also outlines the track. <b>Hide</b> to leave them out.",
+  allLaps: "<b>On:</b> show every lap of the focus and compare racers; laps other than their current one are gray.\n<b>Off:</b> only their current lap.",
+  highlightAll: '<b>On:</b> color every lap of the focus and compare racers, not just their current lap.',
   elevation: 'Exaggerate hills and dips so height changes are easier to see. <b>Real</b> is true to scale.',
   zoom: 'Zoom the map in or out. <b>Reset</b> puts the camera back to the starting view.',
-  scale: 'The slip or speed at which a line reaches its <b>strongest colour</b>. Lower it to make small differences stand out.',
+  scale: 'The slip or speed at which a line reaches its <b>strongest color</b>. Lower it to make small differences stand out.',
 }))
 watch(vis, () => store.set('panels', { ...vis }))
 watch(opacity, v => store.set('opacity', v))
 
 const root = ref(null), canvas = ref(null), bar = ref(null), bottomEl = ref(null)
-const timingEl = ref(null), optionsEl = ref(null), lapsEl = ref(null)
-const panelEls = { timing: timingEl, options: optionsEl, laps: lapsEl }
+const timingEl = ref(null), optionsEl = ref(null), lapsEl = ref(null), helpEl = ref(null)
+const panelEls = { timing: timingEl, options: optionsEl, laps: lapsEl, help: helpEl }
 const fitH = ref(600), barH = ref(60), botH = ref(220)
 
 const racers = computed(() => race.value?.racers ?? [])
@@ -352,27 +444,45 @@ const pct = s => `${clamp(s / end.value, 0, 1) * 100}%`
 const rootStyle = computed(() => ({ height: `${fitH.value}px`, '--barH': `${barH.value}px`, '--botH': `${botH.value}px`, '--op': opacity.value / 100 }))
 
 // slider fill (see the input[type=range] CSS): --a..--b is the filled stretch, as fractions of the track.
-// Centred sliders fill from the middle to the handle, so the direction reads at a glance.
-function fill(value, min, max, centred = false) {
+// Centered sliders fill from the middle to the handle, so the direction reads at a glance.
+function fill(value, min, max, centered = false) {
   const f = (value - min) / ((max - min) || 1)
-  return centred ? { '--a': Math.min(0.5, f), '--b': Math.max(0.5, f), '--inset': 1 } : { '--a': 0, '--b': f, '--inset': 0 }
+  return centered ? { '--a': Math.min(0.5, f), '--b': Math.max(0.5, f), '--inset': 1 } : { '--a': 0, '--b': f, '--inset': 0 }
 }
 
-// grip squares (FL FR / RL RR), coloured on the slip scale
+// grip squares (FL FR / RL RR), colored on the slip scale
 const wheels = slip => (slip || [null, null, null, null]).map(s =>
   s == null ? 'transparent' : `color-mix(in srgb, var(--ramp-hi) ${Math.round(Math.min(1, Math.abs(s) / scaleMax.slip) * 100)}%, var(--ramp-lo))`)
 const slipTitle = slip => (slip ? `slip FL ${slip[0]} FR ${slip[1]} RL ${slip[2]} RR ${slip[3]}` : '')
 
+// Panel damage (stored replays v2): sectors by id, 0 intact .. 1 destroyed (keeps counting past 1). The game's names for 0-6; the rest
+// are unnamed. The top-view box shades each side like the in-game HUD: front/rear are the worse of their pair.
+const SECTORS = ['Front left', 'Front right', 'Rear left', 'Rear right', 'Left side', 'Right side', 'Engine']
+const hasDamage = computed(() => racers.value.some(R => R.rows.some(r => r?.health != null)))
+// like the in-game HUD: white when untouched, steadily redder with damage, full red at destroyed (1)
+const dmgColor = v => `color-mix(in srgb, var(--accent) ${Math.round(Math.min(1, Math.max(0, v ?? 0)) * 100)}%, #fff)`
+const panelColors = d => ({
+  '--front': dmgColor(Math.max(d[0] ?? 0, d[1] ?? 0)), '--rear': dmgColor(Math.max(d[2] ?? 0, d[3] ?? 0)),
+  '--left': dmgColor(d[4]), '--right': dmgColor(d[5]),
+})
+// the health number reddens with damage: text color at 100%, the site's red at 0%
+const healthColor = hp => (hp == null ? null : `color-mix(in srgb, var(--accent) ${100 - hp}%, var(--fg))`)
+// shown as each sector's health left, like the car's: 100% intact, 0% at the game's "destroyed" point (damage 1,
+// where its sector status flips; damage keeps adding up past it, so it's floored at 0)
+const damageTitle = d => d.map((v, i) => `${SECTORS[i] ?? `Sector ${i + 1}`} ${Math.max(0, 100 - Math.round(v * 100))}%`).join('\n')
+
 // ---------------------------------------------------------------- loading
-function load(data, label, focusSlot = 0) {
+function load(data, label, focusSlot = 0, rosterRows = []) {
   race.value = buildRace(data)
+  roster.value = rosterRows
+  expanded.clear()
   t.value = 0
   playing.value = false
   hover.value = null
   // follow the local player (slot 0 in a collector file) when present, compared with the next racer; else the winner and P2
   focus.value = bySlot(focusSlot) ? focusSlot : racers.value[0].slot
   compare.value = racers.value.find(R => R.slot !== focus.value)?.slot ?? null
-  labelled.clear()
+  labeled.clear()
   hiddenLines.clear()
   racersChanged()
   loadMsg.value = label
@@ -403,7 +513,8 @@ async function openStored(id) {
     if (row.replay?.status !== 'stored') throw new Error('this race has no replay yet')
     const res = await fetch(row.replay.storage_url)
     if (!res.ok) throw new Error(`replay download failed (${res.status})`)
-    load(fromStored(await res.json(), row), `${row.driver?.display_name ?? ''} · ${new Date(row.datetime).toLocaleString()}`, Number(row.place) - 1)
+    load(fromStored(await res.json(), row), `${row.driver?.display_name ?? ''} · ${new Date(row.datetime).toLocaleString()}`, Number(row.place) - 1,
+      row.results_roster || [])
   } catch (err) {
     loadMsg.value = ''
     loadError.value = `Couldn't open this replay: ${err.message}`
@@ -428,8 +539,8 @@ function followRacer(slot) {
   racersChanged()
 }
 function racersChanged() {
-  labelled.add(focus.value)   // newly focused/compared racers get a label; untick it in the table
-  if (compare.value != null) labelled.add(compare.value)
+  labeled.add(focus.value)   // newly focused/compared racers get a label; untick it in the table
+  if (compare.value != null) labeled.add(compare.value)
   shift.value = 0
 }
 
@@ -440,7 +551,7 @@ function toggleAll(set, inverted) {
   racers.value.forEach(R => { if (allOn !== inverted) set.delete(R.slot); else set.add(R.slot) })
 }
 const linesOn = computed(() => racers.value.filter(R => !hiddenLines.has(R.slot)).length)
-const labelsOn = computed(() => racers.value.filter(R => labelled.has(R.slot)).length)
+const labelsOn = computed(() => racers.value.filter(R => labeled.has(R.slot)).length)
 
 const timingRows = computed(() => racers.value
   .map(R => ({ R, r: at(race.value, R, t.value) }))
@@ -462,6 +573,9 @@ const scaleEnd = computed(() => (traceMode.value === 'slip' ? `${Math.round(scal
 const legendRows = computed(() => [[focus.value, '--s1'], [compare.value, '--s2']]
   .map(([slot, color]) => ({ slot, color, name: bySlot(slot)?.name }))
   .filter(row => row.name))
+const legendFoot = computed(() => (paths.highlightAll ? 'Every lap of the focus and compare racers is colored.'
+  : paths.allLaps ? 'Only the current lap is colored; their other laps are gray.' : "Only each racer's current lap is shown.")
+  + (paths.inactive ? " Other racers' paths are gray." : ''))
 
 function setCamera(mode) {
   camMode.value = mode
@@ -488,15 +602,15 @@ const seek = s => { t.value = s }
 // ---------------------------------------------------------------- the 3D map
 let map = null
 let stopDrawing = null
-// the free view centres the track between the top bar and the bottom panel (side panels float, so they don't shift it)
+// the free view centers the track between the top bar and the bottom panel (side panels float, so they don't shift it)
 function viewArea() {
   const top = barH.value, bottom = fitH.value - botH.value - 16, w = root.value.clientWidth
   return { cx: w / 2, cy: (top + bottom) / 2, w, h: Math.max(160, bottom - top) }
 }
 const view = () => ({
   race: race.value, t: t.value, focus: focus.value, compare: compare.value, traceMode: traceMode.value,
-  scaleMax: scaleMax[traceMode.value], hiddenLines, labelled, showLabels: vis.labels, hover: hover.value, chartMarks: chartMarks.value,
-  greyLines: greyLines.value, elevation: elevation.value, fmtSpeed, area: viewArea(),
+  scaleMax: scaleMax[traceMode.value], hiddenLines, labeled, showLabels: vis.labels, hover: hover.value, chartMarks: chartMarks.value,
+  inactivePaths: paths.inactive, allLaps: paths.allLaps, highlightAll: paths.highlightAll, elevation: elevation.value, fmtSpeed, area: viewArea(),
 })
 const onHover = (hit, x, y) => { hover.value = hit ? { ...hit, x, y } : null }
 
@@ -518,7 +632,7 @@ const card = computed(() => {
   }
 })
 // any setting that changes what the map shows drops a hover card from the old view
-watch([traceMode, () => scaleMax[traceMode.value], focus, compare, greyLines, () => hiddenLines.size], () => { hover.value = null })
+watch([traceMode, () => scaleMax[traceMode.value], focus, compare, () => ({ ...paths }), () => hiddenLines.size], () => { hover.value = null })
 
 // ---------------------------------------------------------------- playback
 let lastFrame = null
@@ -540,7 +654,7 @@ function tick(now) {
 // Space plays/pauses from anywhere: after picking from a dropdown or clicking a button, slider or the map
 // (a dropdown's own Space-opens-the-list is dropped on purpose; arrows and Alt+Down still work there). It's left
 // alone only on checkboxes and text fields, where Space ticks or types. A focused button or dropdown would also
-// act on Space, so that's cancelled on both key down and key up.
+// act on Space, so that's canceled on both key down and key up.
 const spaceIsTheirs = el => el && (el.isContentEditable || (el.tagName === 'INPUT' && /^(checkbox|text|search|number)$/.test(el.type)))
 // Left / Right skip 5 s, except where the arrows already mean something (sliders, dropdowns, text fields).
 const arrowsAreTheirs = el => el && (el.isContentEditable || el.tagName === 'SELECT' || (el.tagName === 'INPUT' && el.type !== 'checkbox'))
@@ -557,7 +671,7 @@ function onKeydown(e) {
 function onKeyup(e) { if (e.code === 'Space' && !spaceIsTheirs(document.activeElement)) e.preventDefault() }
 
 // ---------------------------------------------------------------- floating panels
-const place = reactive({ timing: null, options: null, laps: null })   // { left, top } in px
+const place = reactive({ timing: null, options: null, laps: null, help: null })   // { left, top } in px
 const savedPos = reactive(store.get('pos', {}))                        // where the viewer dragged each panel
 const dragging = ref(null)
 
@@ -586,8 +700,9 @@ function layout() {
   const under = top + (vis.options ? opts.offsetHeight + 12 : 0)
   if (!vis.options || under + laps.offsetHeight <= floor) put('laps', W - laps.offsetWidth - 16, under)
   else put('laps', W - opts.offsetWidth - laps.offsetWidth - 28, top)
+  put('help', 16, Math.max(top, floor - helpEl.value.offsetHeight))   // bottom left, above the playback bar
 }
-watch(() => [vis.charts, vis.options, vis.laps, vis.timing], () => nextTick(layout))
+watch(() => [vis.charts, vis.options, vis.laps, vis.timing, vis.help], () => nextTick(layout))
 
 // drag a panel by its title bar (not its × button)
 function startDrag(key, e) {
@@ -667,7 +782,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 /* Theater layout (design 06A): the 3D map fills the box; the panels float over it, see-through, and slide away
-   when switched off. Colours follow the site's "Grid Break" palette in both themes: light is the default, and the
+   when switched off. Colors follow the site's "Grid Break" palette in both themes: light is the default, and the
    site's .dark class (prefsStore) switches to the black slab. The map canvas reads these same tokens. */
 .replay {
   color-scheme: light;
@@ -680,7 +795,7 @@ onBeforeUnmount(() => {
   --on-s1: #FFFFFF; --on-s2: #FFFFFF; --on-other: #FFFFFF;   /* position numbers on the map's car dots */
   --other: #7A7A76;                  /* everyone else's dots and thin lines */
   --ramp-lo: #F4CBC8; --ramp-hi: #8C0606;   /* focus line: pale red (grip) to deep red (sliding / fast) */
-  --ramp2-lo: #A6A6A2; --ramp2-hi: #0B0A07; /* compare line: mid grey to ink */
+  --ramp2-lo: #A6A6A2; --ramp2-hi: #0B0A07; /* compare line: mid gray to ink */
   --display: "Hey November", "Switzer", "Helvetica Neue", Helvetica, Arial, sans-serif;
   --body: "Switzer", "Helvetica Neue", Helvetica, Arial, sans-serif;
   position: relative; overflow: hidden; background: var(--bg); color: var(--fg); font: 16px/1.45 var(--body);
@@ -696,7 +811,7 @@ onBeforeUnmount(() => {
   --on-s1: #FFFFFF; --on-s2: #0A0A0A; --on-other: #FFFFFF;
   --other: #3B3B39;
   --ramp-lo: #4A1311; --ramp-hi: #FF5B50;   /* focus line: dim red (grip) to bright red (sliding / fast) */
-  --ramp2-lo: #7A7872; --ramp2-hi: #FFFFFF; /* compare line: mid grey to white; its low end must stay well above the grey track outline (#3B3B39) */
+  --ramp2-lo: #7A7872; --ramp2-hi: #FFFFFF; /* compare line: mid gray to white; its low end must stay well above the gray track outline (#3B3B39) */
 }
 .replay *, .replay *::before, .replay *::after { box-sizing: border-box; }
 .ov { font-weight: 500; font-size: 12px; line-height: 1; letter-spacing: .2em; text-transform: uppercase; }
@@ -745,7 +860,9 @@ th.c, td.c { text-align: center; }
 #pTiming .ph { padding: 0 14px; }
 #pTiming .pickers { padding: 0 14px 12px; gap: 10px; }
 #pOptions { width: 320px; padding: 12px 14px; }
-#pLaps { width: max-content; padding: 12px 14px; }
+#pLaps { width: max-content; max-width: min(560px, calc(100% - 32px)); padding: 12px 14px; }
+#pHelp { width: max-content; padding: 12px 14px; }
+.lapscroll { margin: 0 -14px; overflow-x: auto; }   /* long races: the lap columns scroll inside the capped panel */
 #pBottom { left: 16px; right: 16px; bottom: 16px; padding: 10px 16px 12px; }
 
 /* controls */
@@ -757,7 +874,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, canvas:focus-vi
 button.on { background: var(--fg); color: var(--panel); border-color: var(--fg); }
 #zin, #zout { font-size: 20px; letter-spacing: 0; }
 #heights .mult { font-size: 15px; letter-spacing: .05em; }
-#speeds button { font-size: 16px; letter-spacing: .05em; }
+#speeds { min-height: 44px; }
 #play { background: var(--accent); border-color: var(--accent); color: #fff; min-width: 84px; min-height: 44px; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .seg { display: inline-flex; gap: 4px; }
@@ -769,7 +886,7 @@ button.on { background: var(--fg); color: var(--panel); border-color: var(--fg);
 /* key + controls at the foot of Map options */
 .legend { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--line); padding-top: 12px; font-size: 14px; color: var(--muted); }
 .legend .ov { color: var(--faint); }
-.stack > .legend:first-child { border-top: 0; padding-top: 0; }   /* Units now opens Map options */
+.stack > .legend:first-child, #pHelp .legend { border-top: 0; padding-top: 0; }   /* first section under a panel title */
 .lrow { display: grid; gap: 4px; }
 .lrow .who { display: flex; align-items: center; gap: 8px; color: var(--fg); font-weight: 700; min-width: 0; }
 .lrow .who span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -783,7 +900,7 @@ button.on { background: var(--fg); color: var(--panel); border-color: var(--fg);
 .help dd { margin: 0; color: var(--muted); }
 
 /* every slider but the timeline: thin track filled from --a to --b (fractions of the track), round red handle.
-   The fill is inset by half the handle so it ends under the handle's centre. */
+   The fill is inset by half the handle so it ends under the handle's center. */
 input[type=range]:not(#scrub) { -webkit-appearance: none; appearance: none; height: 20px; margin: 0; min-width: 0; cursor: pointer; background:
   linear-gradient(90deg, transparent calc((8px + (100% - 16px) * var(--a, 0)) * var(--inset, 0)), var(--fg) 0, var(--fg) calc(8px + (100% - 16px) * var(--b, 0)), transparent 0) 0 50% / 100% 4px no-repeat,
   linear-gradient(rgba(var(--ink-rgb), .25), rgba(var(--ink-rgb), .25)) 0 50% / 100% 4px no-repeat; }
@@ -835,9 +952,28 @@ tr.compare td:first-child { box-shadow: inset 3px 0 0 var(--s2); }
 .driver { display: flex; gap: 8px; align-items: center; max-width: 190px; }
 .driver > div { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .gear { font-weight: 900; }
+.caret { width: 28px; min-height: 28px; padding: 0; border: 0; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; }
+.caret:hover { color: var(--fg); }
+.caret svg { transition: transform .2s; }
+.caret.open svg { transform: rotate(180deg); }
+/* a racer's setup, opened under their Live timing row */
+#timing tr.setup, #timing tr.setup:hover td { cursor: default; background: transparent; }
+#timing tr.setup td { border-top: 0; padding-top: 2px; padding-bottom: 10px; }
+/* under the driver's name: label above value, one column per item */
+.setup dl { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 22px; margin: 0; }
+.setup dl > div { display: grid; gap: 4px; }
+.setup dt { font-size: 10.5px; line-height: 1; letter-spacing: .2em; text-transform: uppercase; color: var(--faint); }
+.setup dd { margin: 0; display: flex; align-items: center; gap: 4px; min-height: 18px; font-size: 13.5px; color: var(--fg); font-variant-numeric: tabular-nums; }
 .clip { max-width: 90px; overflow: hidden; text-overflow: ellipsis; }
 .wheels { display: inline-grid; grid-template-columns: repeat(2, 8px); gap: 2px 3px; vertical-align: middle; }
 .wheels i { display: block; width: 8px; height: 10px; border: 1px solid var(--line); }
+.hicon { display: inline-block; vertical-align: middle; }
+.health { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.health .num { font-weight: 700; min-width: 4ch; text-align: right; }
+/* panel damage: a car seen from above, front at the top, each side shaded by its damage */
+.panels { display: inline-block; vertical-align: middle; width: 20px; height: 30px; border: 5px solid; border-radius: 4px;
+  border-color: var(--front) var(--right) var(--rear) var(--left);
+  box-shadow: 0 0 0 1px var(--line), inset 0 0 0 1px var(--line); }   /* edges, so white panels show on the light theme */
 #laps td.fastest { color: var(--accent); font-weight: 700; }
 #laps td.best { font-weight: 700; }
 

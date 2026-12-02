@@ -29,7 +29,7 @@ npm install
    the migration file, so re-running it after a pull is how you apply schema
    changes.
 3. In a new query, run [`supabase/seed.sql`](../supabase/seed.sql). This
-   populates the shared catalogue: 38 tracks, 98 route variations, and 84
+   populates the shared catalog: 38 tracks, 98 route variations, and 84
    vehicles. Also idempotent — re-running updates names without touching user
    data.
 4. Open **Authentication → Providers** and enable **Email**. Google and Discord

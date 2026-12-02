@@ -159,7 +159,7 @@ const GENERIC_WORDS = new Set(['CIRCUIT', 'RACEWAY', 'SPEEDWAY', 'RING', 'STADIU
 // Direction marker, drawn pointing along +x and rotated into place.
 const ARROW_SHAPE = '20,0 -10,13 -10,-13'
 
-// The name is all caps, so it sits centred on the line when dropped half a
+// The name is all caps, so it sits centered on the line when dropped half a
 // capital's height below it. dominant-baseline can't do that portably —
 // WebKit (so every iOS browser) ignores it on a textPath and sets the caps
 // wholly to one side — so the cap height is read off the loaded face itself.
@@ -222,7 +222,7 @@ export default {
       RING_FAMILY,
       RING_WEIGHT,
       ARROW_SHAPE,
-      // How far to drop the name to centre it on the line; see measureCapShift.
+      // How far to drop the name to center it on the line; see measureCapShift.
       capShift: null,
       // id of the annotation currently being dragged, or null. Only ever
       // one at a time — pointer capture (see the marker's pointerdown
@@ -315,7 +315,7 @@ export default {
     },
     resolvePath() {
       const found = getTrackPath(this.trackSlug, this.variationSlug)
-      // Older data carries a single `d`; newer carries `paths`. Normalise here
+      // Older data carries a single `d`; newer carries `paths`. Normalize here
       // so the template only ever deals with a list.
       this.ringPath = found
         ? { ...found, paths: found.paths?.length ? found.paths : (found.d ? [{ d: found.d, closed: true }] : []) }

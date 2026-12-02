@@ -2,11 +2,11 @@
 // (drag to rotate, shift-drag to pan, scroll/keys to zoom) live here.
 //
 // createReplayMap(canvas, { view, onHover }):
-//   view()  -> what to draw, read fresh on every draw: { race, t, focus, compare, traceMode, greyLines, scaleMax,
-//              hiddenLines, labelled, showLabels, hover, chartMarks: [{ ri, tt, color }], elevation, fmtSpeed (km/h -> text), area: { cx, cy, w, h } }.
+//   view()  -> what to draw, read fresh on every draw: { race, t, focus, compare, traceMode, inactivePaths, allLaps, highlightAll, scaleMax,
+//              hiddenLines, labeled, showLabels, hover, chartMarks: [{ ri, tt, color }], elevation, fmtSpeed (km/h -> text), area: { cx, cy, w, h } }.
 //              Because draw() reads it, wrapping draw() in a Vue watchEffect redraws whenever any of it changes.
 //   onHover(hit, x, y) -> called with { ri, tt } (racer index, exact time) under the pointer, or null.
-// Colours come from the canvas's CSS custom properties (--s1, --ramp-lo, ...), so the page's tokens rule.
+// Colors come from the canvas's CSS custom properties (--s1, --ramp-lo, ...), so the page's tokens rule.
 import { SUB, at, hasPos, maxSlip, gearTxt, clamp, lapCrossings } from './raceReplay.js'
 import flagSvg from '../assets/icons/flag.svg?raw'
 
@@ -32,7 +32,7 @@ export function finishLine(race) {
   const len = Math.hypot(dx, dz)
   if (!len) return null
   dx /= len; dz /= len
-  // across-road offsets (metres) where each drawn path crosses the line, heading the same way at about the same
+  // across-road offsets (meters) where each drawn path crosses the line, heading the same way at about the same
   // height (so another stretch of a track that passes nearby doesn't count), or failing that, of the crossings
   const across = (x, z) => (x - c.x) * -dz + (z - c.z) * dx, along = (x, z) => (x - c.x) * dx + (z - c.z) * dz
   let band = []
@@ -50,8 +50,8 @@ export function finishLine(race) {
   band.sort((a, b) => a - b)
   const lo = quantile(band, 0.02), hi = quantile(band, 0.98), mid = (lo + hi) / 2   // 2% trimmed, so one stray path can't stretch it
   c.x += -dz * mid; c.z += dx * mid
-  const half = Math.max(4, (hi - lo) / 2 + 1)   // + 1 m: the lines are car centres, the road reaches past them
-  return { c, dx, dz, half }   // centre, unit direction of travel, half the road's width there
+  const half = Math.max(4, (hi - lo) / 2 + 1)   // + 1 m: the lines are car centers, the road reaches past them
+  return { c, dx, dz, half }   // center, unit direction of travel, half the road's width there
 }
 
 export function createReplayMap(canvas, { view, onHover }) {
@@ -60,13 +60,13 @@ export function createReplayMap(canvas, { view, onHover }) {
   const cam = { yaw: 0, pitch: 1.0, zoom: 1, px: 0, py: 0, mode: 'free', tgt: null }
   const clampPitch = p => clamp(p, 0.05, 1.55)
   let VW = 0, VH = 0                      // canvas size (CSS px)
-  let area = { cx: 0, cy: 0, w: 1, h: 1 } // where the view is centred, and the open area's size
+  let area = { cx: 0, cy: 0, w: 1, h: 1 } // where the view is centered, and the open area's size
   let bounds = null, elevation = 3, lastRace = null, finish = null, finishBadges = []   // [[x, y]] on screen, for hover
   let screenCurves = []                   // each racer's dense curve projected to the screen, for hover picking
 
   const token = name => getComputedStyle(canvas).getPropertyValue(name).trim()
 
-  // blend two "#rrggbb" colours, f = 0..1 (canvas strokes can't use CSS color-mix)
+  // blend two "#rrggbb" colors, f = 0..1 (canvas strokes can't use CSS color-mix)
   function mix(a, b, f) {
     const rgb = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16))
     const A = rgb(a), B = rgb(b)
@@ -112,7 +112,7 @@ export function createReplayMap(canvas, { view, onHover }) {
     }
   }
 
-  // follow / chase: centre on the focus car; chase also turns to its direction of travel (over a 2 s window)
+  // follow / chase: center on the focus car; chase also turns to its direction of travel (over a 2 s window)
   function aimCamera(v, F) {
     const fr = cam.mode !== 'free' && F ? at(v.race, F, v.t) : null
     cam.tgt = hasPos(fr) ? { x: fr.x, y: fr.y, z: fr.z } : null
@@ -124,14 +124,20 @@ export function createReplayMap(canvas, { view, onHover }) {
     if (a && b && Math.hypot(b.x - a.x, b.z - a.z) > 0.5) cam.yaw = Math.atan2(-(b.x - a.x), b.z - a.z)
   }
 
-  // A test for racer R: is segment i -> i+1 on the lap they're on at the replay time? Either end counting keeps
-  // the coloured line joined across the start/finish line. (The lap is looked up once, not per segment.)
+  // A test for racer R: is segment i -> i+1 colored? Every segment with Color all laps on; otherwise only the
+  // lap they're on at the replay time. Either end counting keeps the colored line joined across the start/finish
+  // line. (The lap is looked up once, not per segment.)
   function currentLapTest(v, R) {
+    if (v.highlightAll) return () => true
     const lap = at(v.race, R, v.t)?.lap
     return i => R.rows[i]?.lap === lap || R.rows[i + 1]?.lap === lap
   }
 
-  // With grey lines hidden, their wide dark border is still drawn under a racer's current lap, so it stands out.
+  // Is racer R's whole path drawn in gray? Focus/compare with Show (or Color) all laps, everyone else with
+  // Inactive racer paths.
+  const wholePath = (v, R) => (R.slot === v.focus || R.slot === v.compare ? v.allLaps || v.highlightAll : v.inactivePaths)
+
+  // When a racer's gray path isn't drawn, its wide dark border is still drawn under their colored lap, so it stands out.
   function lapPath(v, ri) {
     const onLap = currentLapTest(v, v.race.racers[ri])
     path(screenCurves[ri].map((p, j) => ((j > 0 && onLap(Math.floor((j - 1) / SUB))) || onLap(Math.floor(j / SUB)) ? p : null)))
@@ -146,15 +152,15 @@ export function createReplayMap(canvas, { view, onHover }) {
 
   // The start/finish line as a 3D object: a checkered mat lying on the road, each square a world-space quad run
   // through project(), so it foreshortens and turns with the camera. See-through and over every racing line, so it's
-  // always visible without hiding them. Zoomed far out it's scaled up about its centre (same shape and perspective)
+  // always visible without hiding them. Zoomed far out it's scaled up about its center (same shape and perspective)
   // until it's FINISH_MIN_PX across, or it would shrink to nothing.
-  const FINISH_MIN_PX = 40, FINISH_REACH = 1.8, FINISH_SQUARE = 1.2   // reach: × the road's width; square: metres
+  const FINISH_MIN_PX = 40, FINISH_REACH = 1.8, FINISH_SQUARE = 1.2   // reach: × the road's width; square: meters
   function drawFinish() {
     finishBadges = []
     if (!finish) return
     const { c, dx, dz } = finish, ax = -dz, az = dx   // across the road
     const y = c.y + 0.3                              // a hair above the surface
-    const at = (u, w) => project(c.x + ax * u + dx * w, y, c.z + az * u + dz * w)   // u across, w along, metres
+    const at = (u, w) => project(c.x + ax * u + dx * w, y, c.z + az * u + dz * w)   // u across, w along, meters
     let half = finish.half * FINISH_REACH
     const e0 = at(-half, 0), e1 = at(half, 0)
     if (!e0 || !e1) return
@@ -169,7 +175,7 @@ export function createReplayMap(canvas, { view, onHover }) {
     }
     ctx.save()
     ctx.globalAlpha = 0.8
-    // white mat, then the black squares on it (one fill each, so no hairline seams between neighbours)
+    // white mat, then the black squares on it (one fill each, so no hairline seams between neighbors)
     ctx.beginPath()
     if (quad(-half, -sq, half, sq)) { ctx.fillStyle = '#FFFFFF'; ctx.fill() }
     ctx.beginPath()
@@ -188,7 +194,7 @@ export function createReplayMap(canvas, { view, onHover }) {
 
   // A racer-style bubble with a checkered flag in it, marking the start/finish line (hover: canvas title).
   const BADGE_R = 12
-  let flag = null   // { color, img }: the flag icon as an image in the badge's colour (remade when the theme flips)
+  let flag = null   // { color, img }: the flag icon as an image in the badge's color (remade when the theme flips)
   function drawFinishBadges(colors) {
     for (const b of finishBadges) drawFinishBadge(colors, b)
   }
@@ -200,7 +206,7 @@ export function createReplayMap(canvas, { view, onHover }) {
     ctx.strokeStyle = colors.ground
     ctx.lineWidth = 2
     ctx.stroke()
-    // the Prep for race button's flag icon, 16 px, in the bubble's outline colour (an <img> can't inherit currentColor)
+    // the Prep for race button's flag icon, 16 px, in the bubble's outline color (an <img> can't inherit currentColor)
     if (flag?.color !== colors.ground) {
       const img = new Image()
       img.onload = () => draw()
@@ -212,8 +218,8 @@ export function createReplayMap(canvas, { view, onHover }) {
     if (flag.img.complete) ctx.drawImage(flag.img, x - 8.5, y - 8, 16, 16)
   }
 
-  // A racer's current lap (at the replay time), coloured by slip or speed on the fixed scale, on a
-  // background-coloured casing with a soft shadow (map-route style) so it lifts off the track.
+  // A racer's current lap (at the replay time), colored by slip or speed on the fixed scale, on a
+  // background-colored casing with a soft shadow (map-route style) so it lifts off the track.
   function drawTrace(v, ri, lo, hi, width) {
     const R = v.race.racers[ri], pts = screenCurves[ri], rows = R.rows
     const vals = rows.map(r => r && (v.traceMode === 'slip' ? maxSlip(r) : r.speed_kmh))
@@ -256,13 +262,13 @@ export function createReplayMap(canvas, { view, onHover }) {
     ctx.strokeStyle = colors.ground
     ctx.lineWidth = 2
     ctx.stroke()
-    ctx.fillStyle = token(role.replace('--', '--on-'))   // number colour that reads on that dot, per theme
+    ctx.fillStyle = token(role.replace('--', '--on-'))   // number color that reads on that dot, per theme
     ctx.font = `700 ${rad + 3}px ${colors.font}`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     ctx.fillText(r.position, x, y + 1)
 
-    if (!v.showLabels || !v.labelled.has(R.slot)) return
+    if (!v.showLabels || !v.labeled.has(R.slot)) return
     const lx = x + rad + 5, s = maxSlip(r)
     const tag = (text, ly, font, color) => {
       ctx.font = font
@@ -307,17 +313,17 @@ export function createReplayMap(canvas, { view, onHover }) {
     ctx.stroke()
     ctx.setLineDash([])
 
-    // every shown racer's line, faint: together they draw the track (unless grey lines are switched off)
-    for (const [color, width] of v.greyLines ? [[token('--grid'), 14], [token('--other'), 2.5]] : []) {
+    // whole paths, faint: together they draw the track (see wholePath for whose)
+    for (const [color, width] of [[token('--grid'), 14], [token('--other'), 2.5]]) {
       ctx.strokeStyle = color
       ctx.lineWidth = width
-      screenCurves.forEach((pts, ri) => { if (shown(racers[ri])) { path(pts); ctx.stroke() } })
+      screenCurves.forEach((pts, ri) => { if (shown(racers[ri]) && wholePath(v, racers[ri])) { path(pts); ctx.stroke() } })
     }
 
     // compare first and wider, then focus on top and narrower, so the compare line still rims the focus where they overlap
     const ci = racers.findIndex(R => R.slot === v.compare), fi = racers.findIndex(R => R.slot === v.focus)
-    // borders first (when grey lines are hidden), so neither racer's border covers the other's coloured line
-    if (!v.greyLines) [ci, fi].forEach(ri => { if (ri >= 0 && shown(racers[ri])) drawLapBorder(v, ri) })
+    // borders first (when their gray path is off), so neither racer's border covers the other's colored line
+    ;[ci, fi].forEach(ri => { if (ri >= 0 && shown(racers[ri]) && !wholePath(v, racers[ri])) drawLapBorder(v, ri) })
     if (ci >= 0 && shown(racers[ci])) drawTrace(v, ci, token('--ramp2-lo'), token('--ramp2-hi'), 8)
     if (fi >= 0 && shown(racers[fi])) drawTrace(v, fi, token('--ramp-lo'), token('--ramp-hi'), 6)
     drawFinish()
@@ -334,7 +340,7 @@ export function createReplayMap(canvas, { view, onHover }) {
       }
     }
 
-    // the moment hovered on a chart: a ring in each charted racer's colour, on a background-coloured halo
+    // the moment hovered on a chart: a ring in each charted racer's color, on a background-colored halo
     for (const m of v.chartMarks ?? []) {
       const r = at(v.race, racers[m.ri], m.tt), p = hasPos(r) && project(r.x, r.y, r.z)
       if (!p) continue
@@ -359,8 +365,8 @@ export function createReplayMap(canvas, { view, onHover }) {
   const changed = () => (view().hover ? onHover(null) : draw())
 
   // ---------------------------------------------------------------- hover
-  // The closest point on any visible line, within 14 px: every shown racer's curve, or with grey lines hidden,
-  // just the focus/compare racers' coloured current laps. The curve has SUB points a second, so
+  // The closest point on any visible line, within 14 px: every shown racer's whole gray path, plus the
+  // focus/compare racers' colored laps. The curve has SUB points a second, so
   // segment j at fraction u is (j % SUB + u) / SUB of the way from sample floor(j / SUB) to the next.
   function pick(mx, my) {
     const v = view()
@@ -369,12 +375,13 @@ export function createReplayMap(canvas, { view, onHover }) {
     screenCurves.forEach((pts, ri) => {
       const R = v.race.racers[ri]
       if (v.hiddenLines.has(R.slot)) return
-      if (!v.greyLines && R.slot !== v.focus && R.slot !== v.compare) return
+      const whole = wholePath(v, R)
+      if (!whole && R.slot !== v.focus && R.slot !== v.compare) return
       const onLap = currentLapTest(v, R)
       for (let j = 0; j + 1 < pts.length; j++) {
         const a = pts[j], b = pts[j + 1]
         if (!a || !b) continue
-        if (!v.greyLines && !onLap(Math.floor(j / SUB))) continue
+        if (!whole && !onLap(Math.floor(j / SUB))) continue
         const dx = b[0] - a[0], dy = b[1] - a[1], len2 = dx * dx + dy * dy
         const u = len2 ? clamp(((mx - a[0]) * dx + (my - a[1]) * dy) / len2, 0, 1) : 0
         const qx = a[0] + u * dx - mx, qy = a[1] + u * dy - my, d = qx * qx + qy * qy
@@ -404,7 +411,7 @@ export function createReplayMap(canvas, { view, onHover }) {
       return
     }
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y
-    if (drag.pan && cam.mode === 'free') {   // follow/chase own the centre, so no pan there
+    if (drag.pan && cam.mode === 'free') {   // follow/chase own the center, so no pan there
       cam.px = drag.px + dx
       cam.py = drag.py + dy
     } else {

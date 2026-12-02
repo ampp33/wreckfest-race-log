@@ -595,13 +595,13 @@ export default {
       return 'border border-brand-border dark:border-brand-border-dark text-brand-text dark:text-brand-text-dark'
     },
     // The class button, desktop or mobile: the dark of the desktop dropdown
-    // while its menu is open, filled with the class's own colour while
+    // while its menu is open, filled with the class's own color while
     // filtered to one — the inverse of the scope button, so a class letter
     // never reads as another driver's outlined initial — otherwise like the
     // other tiles.
     classButtonClass(open) {
       if (open) {
-        // In dark mode the slab is the nav's own colour, so a step lighter.
+        // In dark mode the slab is the nav's own color, so a step lighter.
         return 'border bg-brand-slab dark:bg-brand-border-dark border-brand-slab dark:border-brand-border-dark text-white'
       }
       if (this.prefs.piClass) return 'border text-white'

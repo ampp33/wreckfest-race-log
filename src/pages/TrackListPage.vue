@@ -73,7 +73,7 @@ export default {
   },
   computed: {
     // Whose tracks these are — from the /<userId>/tracks URL. Every driver
-    // sees the same catalogue; this only decides where the cards link.
+    // sees the same catalog; this only decides where the cards link.
     userId() {
       return this.$route.params.userId
     },

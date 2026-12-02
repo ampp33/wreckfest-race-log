@@ -7,3 +7,9 @@ export async function getTotalRaceCount() {
   if (error) throw error
   return Number(data) || 0
 }
+
+export async function getTotalUserCount() {
+  const { data, error } = await supabase.rpc('get_total_user_count')
+  if (error) throw error
+  return Number(data) || 0
+}
