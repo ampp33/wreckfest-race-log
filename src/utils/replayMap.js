@@ -3,7 +3,7 @@
 //
 // createReplayMap(canvas, { view, onHover }):
 //   view()  -> what to draw, read fresh on every draw: { race, t, focus, compare, traceMode, inactivePaths, allLaps, highlightAll, scaleMax,
-//              hiddenLines, labeled, showLabels, hover, chartMarks: [{ ri, tt, color }], elevation, fmtSpeed (km/h -> text), area: { cx, cy, w, h } }.
+//              hiddenLines, hiddenDots, labeled, hover, chartMarks: [{ ri, tt, color }], elevation, fmtSpeed (km/h -> text), area: { cx, cy, w, h } }.
 //              Because draw() reads it, wrapping draw() in a Vue watchEffect redraws whenever any of it changes.
 //   onHover(hit, x, y) -> called with { ri, tt } (racer index, exact time) under the pointer, or null.
 // Colors come from the canvas's CSS custom properties (--s1, --ramp-lo, ...), so the page's tokens rule.
@@ -248,6 +248,7 @@ export function createReplayMap(canvas, { view, onHover }) {
   }
 
   function drawCar(v, R, colors) {
+    if (v.hiddenDots?.has(R.slot)) return   // and with it, the label
     const r = at(v.race, R, v.t)
     if (!hasPos(r)) return
     const role = R.slot === v.focus ? '--s1' : R.slot === v.compare ? '--s2' : '--other'
@@ -268,7 +269,7 @@ export function createReplayMap(canvas, { view, onHover }) {
     ctx.textBaseline = 'middle'
     ctx.fillText(r.position, x, y + 1)
 
-    if (!v.showLabels || !v.labeled.has(R.slot)) return
+    if (!v.labeled.has(R.slot)) return
     const lx = x + rad + 5, s = maxSlip(r)
     const tag = (text, ly, font, color) => {
       ctx.font = font

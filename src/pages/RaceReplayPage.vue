@@ -60,21 +60,23 @@
       <table id="timing">
         <thead>
           <tr>
-            <th>P</th><th>Driver</th><th class="n">Lap</th>
-            <th class="c" title="Time into the current lap"><StopwatchIcon /><span class="sr-only">In lap</span></th>
-            <th class="n">{{ speedUnit }}</th>
-            <th class="c" title="Gear"><ShifterIcon /><span class="sr-only">Gear</span></th>
-            <th class="c" title="Grip: wheel slip, fronts on top, rears below"><TractionIcon /><span class="sr-only">Grip</span></th>
-            <th v-if="hasDamage" class="c" title="Health left, and panel damage seen from above with the front at the top">
+            <th>P</th><th class="ge">Driver</th><th class="n g">Lap</th>
+            <th class="c ge laptime" title="Time into the current lap"><StopwatchIcon /><span class="sr-only">In lap</span></th>
+            <th class="n g">{{ speedUnit }}</th>
+            <th class="c ge" title="Gear"><ShifterIcon /><span class="sr-only">Gear</span></th>
+            <th class="c g ge" title="Grip: wheel slip, fronts on top, rears below"><TractionIcon /><span class="sr-only">Grip</span></th>
+            <th v-if="hasDamage" class="c g ge" title="Health left, and panel damage seen from above with the front at the top">
               <HealthIcon /><span class="sr-only">Health and damage</span>
             </th>
-            <th class="c" title="Show this racer's line on the map">
-              <label class="colall"><input id="allLines" type="checkbox" :checked="racers.length > 0 && linesOn === racers.length"
-                     :indeterminate="linesOn > 0 && linesOn < racers.length" aria-label="Show every racer's line" @change="toggleAll(hiddenLines, true)">Line</label>
-            </th>
-            <th class="c" title="Show this racer's name, speed and slip on the map">
-              <label class="colall"><input id="allLabels" type="checkbox" :checked="racers.length > 0 && labelsOn === racers.length"
-                     :indeterminate="labelsOn > 0 && labelsOn < racers.length" aria-label="Label every racer on the map" @change="toggleAll(labeled, false)">Label</label>
+            <th class="c g ge">
+              <span class="pair">
+                <button class="hbtn" :class="onLevel(dotsOn)" :title="`${dotsOn === racers.length ? 'Hide' : 'Show'} every racer's dot on the map`"
+                        :aria-label="`${dotsOn === racers.length ? 'Hide' : 'Show'} every racer's dot on the map`" @click="toggleAll(hiddenDots, true)"><DotIcon /></button>
+                <button class="hbtn" :class="onLevel(linesOn)" :title="`${linesOn === racers.length ? 'Hide' : 'Show'} every racer's line on the map`"
+                        :aria-label="`${linesOn === racers.length ? 'Hide' : 'Show'} every racer's line on the map`" @click="toggleAll(hiddenLines, true)"><RouteIcon /></button>
+                <button class="hbtn" :class="onLevel(labelsOn)" :title="`${labelsOn === racers.length ? 'Remove every' : 'Show every'} racer's label on the map`"
+                        :aria-label="`${labelsOn === racers.length ? 'Remove every' : 'Show every'} racer's label on the map`" @click="toggleAll(labeled, false)"><TagIcon /></button>
+              </span>
             </th>
             <th></th>
           </tr>
@@ -84,22 +86,28 @@
           <tr tabindex="0" title="Focus this driver"
               :class="{ focus: R.slot === focus, compare: R.slot === compare }" @click="followRacer(R.slot)" @keydown.enter="followRacer(R.slot)">
             <td class="pos">{{ r.position }}</td>
-            <td><div class="driver"><div><div>{{ R.name }}</div><div class="car">{{ carTxt(R.car) }}</div></div></div></td>
-            <td class="n">{{ r.lap }}</td>
-            <td class="n">{{ fmtMs(r.lap_time_ms) }}</td>
-            <td class="n">{{ r.speed_kmh == null ? '—' : spd(r.speed_kmh) }}</td>
-            <td class="c gear">{{ gearTxt(r.gear) }}</td>
-            <td class="c"><span class="wheels" :title="slipTitle(r.slip)"><i v-for="(bg, w) in wheels(r.slip)" :key="w" :style="{ background: bg }"></i></span></td>
-            <td v-if="hasDamage">
+            <td class="ge"><div class="driver"><div><div><span v-if="R.ai" class="font-bold text-green-600" title="AI driver">*</span>{{ R.name }}</div><div class="car">{{ carTxt(R.car) }}</div></div></div></td>
+            <td class="n g">{{ r.lap }}</td>
+            <td class="n ge laptime">{{ fmtMs(r.lap_time_ms) }}</td>
+            <td class="n g">{{ r.speed_kmh == null ? '—' : spd(r.speed_kmh) }}</td>
+            <td class="c gear ge">{{ gearTxt(r.gear) }}</td>
+            <td class="c g ge"><span class="wheels" :title="slipTitle(r.slip)"><i v-for="(bg, w) in wheels(r.slip)" :key="w" :style="{ background: bg }"></i></span></td>
+            <td v-if="hasDamage" class="g ge">
               <div class="health">
                 <span class="num" :style="{ color: healthColor(r.health) }">{{ r.health == null ? '—' : `${r.health}%` }}</span>
                 <span v-if="r.damage" class="panels" :title="damageTitle(r.damage)" :style="panelColors(r.damage)"></span>
               </div>
             </td>
-            <td class="c" @click.stop><input type="checkbox" :checked="!hiddenLines.has(R.slot)" :aria-label="`Show ${R.name}'s line on the map`"
-                       :title="`Show ${R.name}'s line on the map`" @change="flip(hiddenLines, R.slot)"></td>
-            <td class="c" @click.stop><input type="checkbox" :checked="labeled.has(R.slot)" :aria-label="`Label ${R.name} on the map`"
-                       :title="`Label ${R.name} on the map`" @change="flip(labeled, R.slot)"></td>
+            <td class="c g ge" @click.stop>
+              <span class="pair">
+                <button class="tog" :class="{ on: !hiddenDots.has(R.slot) }" :aria-pressed="!hiddenDots.has(R.slot)" :aria-label="`Show ${R.name}'s dot on the map`"
+                        :title="`${hiddenDots.has(R.slot) ? 'Show' : 'Hide'} ${R.name}'s dot on the map`" @click="flip(hiddenDots, R.slot)"><DotIcon :size="18" /></button>
+                <button class="tog" :class="{ on: !hiddenLines.has(R.slot) }" :aria-pressed="!hiddenLines.has(R.slot)" :aria-label="`Show ${R.name}'s line on the map`"
+                        :title="`${hiddenLines.has(R.slot) ? 'Show' : 'Hide'} ${R.name}'s line on the map`" @click="flip(hiddenLines, R.slot)"><RouteIcon :size="18" /></button>
+                <button class="tog" :class="{ on: labeled.has(R.slot), muted: hiddenDots.has(R.slot) }" :aria-pressed="labeled.has(R.slot)" :aria-label="`Label ${R.name} on the map`"
+                        :title="hiddenDots.has(R.slot) ? `${R.name}'s dot is hidden, so their label is too` : `${labeled.has(R.slot) ? 'Remove' : 'Show'} ${R.name}'s label on the map`" @click="flip(labeled, R.slot)"><TagIcon :size="18" /></button>
+              </span>
+            </td>
             <td class="c" @click.stop>
               <button v-if="roster[R.slot]" class="caret" :class="{ open: expanded.has(R.slot) }" :aria-expanded="expanded.has(R.slot)"
                       :aria-label="`Show ${R.name}'s class, tuning, assists and parts`" :title="`${R.name}'s setup`" @click="flip(expanded, R.slot)">
@@ -109,7 +117,7 @@
           </tr>
           <tr v-if="expanded.has(R.slot) && roster[R.slot]" class="setup">
             <td></td>
-            <td :colspan="hasDamage ? 10 : 9">
+            <td :colspan="hasDamage ? 9 : 8">
               <dl>
                 <div><dt>Class</dt>
                   <dd><template v-if="roster[R.slot].class"><b :style="{ color: classLetterColor(classOf(R)[0]) }">{{ classOf(R)[0] }}</b> {{ classOf(R)[1] }}</template><template v-else>—</template></dd></div>
@@ -122,7 +130,7 @@
           </template>
         </tbody>
       </table>
-      <p class="note" style="padding:8px 14px">Click a driver to follow them. Line and Label show their line and name tag on the map.</p>
+      <p class="note fitnote">Click a driver to follow them. The map buttons show their dot, their line and their name tag on the map.</p>
     </section>
 
     <section id="pOptions" ref="optionsEl" class="glass float" :class="{ off: !vis.options, dragging: dragging === 'options' }"
@@ -305,10 +313,10 @@ const StopwatchIcon = () => headerIcon(h('g', { fill: 'none', stroke: 'currentCo
   h('circle', { cx: 8, cy: 9.5, r: 5.25 }),
   h('path', { d: 'M6.5 1.75h3M8 1.75v2.5M8 9.5V6.75M12.25 4.75l1-1' }),
 ]))
-// a six-speed H pattern: three gates joined across the middle, a knob at each gear
+// a five-speed H pattern: three gates joined across the middle, the right one only going up to 5th; a knob at each gear
 const ShifterIcon = () => headerIcon([
-  h('path', { d: 'M3 3v10M8 3v10M13 3v10M3 8h10', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5 }),
-  ...[3, 8, 13].flatMap(x => [3, 13].map(y => h('circle', { cx: x, cy: y, r: 1.6, fill: 'currentColor' }))),
+  h('path', { d: 'M3 3v10M8 3v10M13 3v5M3 8h10', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5 }),
+  ...[[3, 3], [3, 13], [8, 3], [8, 13], [13, 3]].map(([cx, cy]) => h('circle', { cx, cy, r: 1.6, fill: 'currentColor' })),
 ])
 // the dashboard traction symbol: a car from the front (headlights cut out) over two wavy skid marks
 // drawn in y 2.6-13.3, then centered and scaled to fill the box like the other icons
@@ -323,6 +331,24 @@ const TractionIcon = () => headerIcon(h('g', { transform: 'translate(8 8) scale(
     fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round',
   }),
 ]))
+// the Live timing map toggles: a car dot (a solid disc in a ring) for the dot, a route (an open start dot, a winding path, a solid end dot) for the line, a name tag for the label
+const RouteIcon = ({ size = 22 }) => h('svg', { width: size, height: size, viewBox: '0 0 16 16', 'aria-hidden': 'true', class: 'hicon' }, [
+  h('path', { d: 'M5.3 4H10a2 2 0 0 1 0 4H6a2 2 0 0 0 0 4h5', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linecap': 'round' }),
+  h('circle', { cx: 3.4, cy: 4, r: 1.6, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5 }),
+  h('circle', { cx: 12.5, cy: 12, r: 2.2, fill: 'currentColor' }),
+])
+RouteIcon.props = { size: Number }
+const DotIcon = ({ size = 22 }) => h('svg', { width: size, height: size, viewBox: '0 0 16 16', 'aria-hidden': 'true', class: 'hicon' }, [
+  h('circle', { cx: 8, cy: 8, r: 6, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5 }),
+  h('circle', { cx: 8, cy: 8, r: 3.6, fill: 'currentColor' }),
+])
+DotIcon.props = { size: Number }
+const TagIcon = ({ size = 22 }) => h('svg', { width: size, height: size, viewBox: '0 0 16 16', 'aria-hidden': 'true', class: 'hicon' }, h('path', {
+  'fill-rule': 'evenodd', fill: 'currentColor',
+  d: 'M2 3.2C2 2.5 2.5 2 3.2 2h4.4c.3 0 .6.1.8.4l5.2 5.2c.5.5.5 1.2 0 1.7l-4.3 4.3c-.5.5-1.2.5-1.7 0L2.4 8.4c-.3-.2-.4-.5-.4-.8zM5.5 6.6a1.1 1.1 0 1 0 0-2.2 1.1 1.1 0 0 0 0 2.2z',
+}))
+TagIcon.props = { size: Number }
+
 // a filled heart with a plus cut out of its middle
 const HealthIcon = () => headerIcon(h('path', {
   'fill-rule': 'evenodd', fill: 'currentColor',
@@ -354,7 +380,6 @@ const SHOW = [
   { key: 'charts', id: 'vCharts', label: 'Charts' },
   { key: 'options', id: 'vOptions', label: 'Options' },
   { key: 'laps', id: 'vLaps', label: 'Final results' },
-  { key: 'labels', id: 'vLabels', label: 'Map labels' },
   { key: 'help', id: 'vHelp', label: 'Help' },
 ]
 const CAMERAS = [['free', 'Free'], ['follow', 'Follow'], ['chase', 'Chase']]
@@ -406,8 +431,9 @@ const chartT = ref(null)          // race time under the pointer on a chart, mar
 const chartMarks = computed(() => (chartT.value == null ? [] : chartSeries.value
   .map(s => ({ ri: racers.value.indexOf(s.R), tt: chartT.value - s.off, color: s.color }))
   .filter(m => m.tt >= 0 && m.tt <= end.value)))
-const labeled = reactive(new Set()), hiddenLines = reactive(new Set())
-const vis = reactive({ timing: true, charts: true, options: true, laps: true, labels: true, help: false, ...store.get('panels', {}) })
+const labeled = reactive(new Set()), hiddenLines = reactive(new Set()), hiddenDots = reactive(new Set())   // a hidden dot hides its label too
+const vis = reactive({ timing: true, charts: true, options: true, laps: true, help: false, ...store.get('panels', {}) })
+delete vis.labels   // the old Map labels switch, from an older saved layout: labels are per racer now
 const opacity = ref(store.get('opacity', 55))
 const units = ref(store.get('units', 'metric'))
 watch(units, v => store.set('units', v))
@@ -484,6 +510,7 @@ function load(data, label, focusSlot = 0, rosterRows = []) {
   compare.value = racers.value.find(R => R.slot !== focus.value)?.slot ?? null
   labeled.clear()
   hiddenLines.clear()
+  hiddenDots.clear()
   racersChanged()
   loadMsg.value = label
   loadError.value = ''
@@ -551,7 +578,10 @@ function toggleAll(set, inverted) {
   racers.value.forEach(R => { if (allOn !== inverted) set.delete(R.slot); else set.add(R.slot) })
 }
 const linesOn = computed(() => racers.value.filter(R => !hiddenLines.has(R.slot)).length)
+const dotsOn = computed(() => racers.value.filter(R => !hiddenDots.has(R.slot)).length)
 const labelsOn = computed(() => racers.value.filter(R => labeled.has(R.slot)).length)
+// the header buttons' look: solid when every racer is on, faded when some are, faint when none are
+const onLevel = n => (racers.value.length && n === racers.value.length ? 'all' : n ? 'some' : 'none')
 
 const timingRows = computed(() => racers.value
   .map(R => ({ R, r: at(race.value, R, t.value) }))
@@ -609,7 +639,7 @@ function viewArea() {
 }
 const view = () => ({
   race: race.value, t: t.value, focus: focus.value, compare: compare.value, traceMode: traceMode.value,
-  scaleMax: scaleMax[traceMode.value], hiddenLines, labeled, showLabels: vis.labels, hover: hover.value, chartMarks: chartMarks.value,
+  scaleMax: scaleMax[traceMode.value], hiddenLines, hiddenDots, labeled, hover: hover.value, chartMarks: chartMarks.value,
   inactivePaths: paths.inactive, allLaps: paths.allLaps, highlightAll: paths.highlightAll, elevation: elevation.value, fmtSpeed, area: viewArea(),
 })
 const onHover = (hit, x, y) => { hover.value = hit ? { ...hit, x, y } : null }
@@ -844,9 +874,18 @@ onBeforeUnmount(() => {
 .show { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; border: 0; }
 .show label { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 12px; cursor: pointer; border: 1px solid var(--line); color: var(--faint); }
 .show label:has(input:checked) { border-color: rgba(var(--ink-rgb), .6); color: var(--fg); }
-.show input, td.c input, .colall input { accent-color: var(--accent); margin: 0; width: 20px; height: 20px; cursor: pointer; vertical-align: middle; }
+.show input, td.c input { accent-color: var(--accent); margin: 0; width: 20px; height: 20px; cursor: pointer; vertical-align: middle; }
 th.c, td.c { text-align: center; }
-.colall { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }   /* header with a select-all box before its name */
+/* Live timing's map toggles: per row, a red button when on and an outlined one when off; in the header, toggle-all icons */
+.pair { display: inline-flex; gap: 4px; vertical-align: middle; }
+.tog, .hbtn { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; width: 30px; height: 30px; cursor: pointer; }
+.tog { border: 1px solid var(--line); color: var(--faint); }
+.tog.on { background: var(--accent); border-color: var(--accent); color: #FFFFFF; }
+.tog.muted { opacity: .4; }   /* a label whose dot is hidden: it won't show until the dot does */
+.hbtn { color: var(--muted); }
+.hbtn.some { opacity: .55; }
+.hbtn.none { opacity: .3; }
+.hbtn:hover { opacity: 1; color: var(--fg); }
 .right { margin-left: auto; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 
 /* floating panels: sized to their content (up to the space between the bars), dragged by their title bar */
@@ -859,6 +898,8 @@ th.c, td.c { text-align: center; }
 #pTiming { width: max-content; padding: 12px 0 4px; }
 #pTiming .ph { padding: 0 14px; }
 #pTiming .pickers { padding: 0 14px 12px; gap: 10px; }
+/* the hint wraps to the table's width instead of widening the panel (which stretched the table's columns) */
+#pTiming .fitnote { width: 0; min-width: 100%; box-sizing: border-box; padding: 8px 14px; }
 #pOptions { width: 320px; padding: 12px 14px; }
 #pLaps { width: max-content; max-width: min(560px, calc(100% - 32px)); padding: 12px 14px; }
 #pHelp { width: max-content; padding: 12px 14px; }
@@ -940,6 +981,14 @@ td { padding: 5px 6px; border-top: 1px solid var(--rule); white-space: nowrap; }
 th:first-child, td:first-child { padding-left: 14px; }
 th:last-child, td:last-child { padding-right: 14px; }
 th.n, td.n { text-align: right; }
+/* Columns in groups (position + driver · lap · speed + gear · grip · health · map buttons): tight inside a group,
+   a wider gap between groups, and a short faint divider (the middle of the row, not its full height) where each starts.
+   g = a group's first cell, ge = its last; the expanded setup row has no dividers. */
+#timing .g { padding-left: 16px; }   /* = .ge's right padding, so each divider sits mid-gap and a one-column group is centred between its dividers */
+#timing .ge { padding-right: 16px; }
+#timing .laptime { padding-left: 16px; }   /* two right-aligned numbers otherwise read tighter than speed + the centred gear */
+#timing tr:not(.setup) > .g { position: relative; }
+#timing tr:not(.setup) > .g::before { content: ""; position: absolute; left: 0; top: 28%; bottom: 28%; width: 1px; background: rgba(var(--ink-rgb), .16); }
 #timing tbody tr { cursor: pointer; }
 #timing tbody tr:hover td { background: rgba(var(--ink-rgb), .06); }
 /* focused racer: light highlight + red edge bar, not a red fill, so the red grip squares stay readable */
@@ -957,7 +1006,13 @@ tr.compare td:first-child { box-shadow: inset 3px 0 0 var(--s2); }
 .caret svg { transition: transform .2s; }
 .caret.open svg { transform: rotate(180deg); }
 /* a racer's setup, opened under their Live timing row */
-#timing tr.setup, #timing tr.setup:hover td { cursor: default; background: transparent; }
+/* the expanded setup row reads as part of its racer's row: the same tint, the same colour bar, and hovering either one
+   lights both (tr:hover td already covers the setup row itself) */
+#timing tr.setup { cursor: default; }
+tr.focus + tr.setup td { background: rgba(var(--ink-rgb), .1); }
+tr.focus + tr.setup td:first-child { box-shadow: inset 3px 0 0 var(--s1); }
+tr.compare + tr.setup td:first-child { box-shadow: inset 3px 0 0 var(--s2); }
+#timing tbody tr:hover + tr.setup td, #timing tbody tr:has(+ tr.setup:hover) td { background: rgba(var(--ink-rgb), .06); }
 #timing tr.setup td { border-top: 0; padding-top: 2px; padding-bottom: 10px; }
 /* under the driver's name: label above value, one column per item */
 .setup dl { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 22px; margin: 0; }

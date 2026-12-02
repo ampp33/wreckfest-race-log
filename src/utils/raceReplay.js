@@ -26,7 +26,7 @@ export function buildRace(data) {
   // one time series per racer, indexed by sample
   const seen = new Map()
   data.samples.forEach((s, i) => s.racers.forEach(r => {
-    if (!seen.has(r.slot)) seen.set(r.slot, { slot: r.slot, name: r.name, car: r.car, rows: new Array(T.length).fill(null) })
+    if (!seen.has(r.slot)) seen.set(r.slot, { slot: r.slot, name: r.name, car: r.car, ai: !!r.ai, rows: new Array(T.length).fill(null) })
     const R = seen.get(r.slot)
     R.rows[i] = r
     R.car = R.car || r.car
@@ -153,7 +153,7 @@ export function fromStored(file, raceRow) {
       if (R.x[k] == null) return []
       const done = ends.filter(e => e <= clock).length
       return [{
-        slot, name: entry.name ?? `Racer ${slot + 1}`, car: entry.car ?? '', lap: done + 1, position: R.pos[k],
+        slot, name: entry.name ?? `Racer ${slot + 1}`, car: entry.car ?? '', ai: !!entry.ai, lap: done + 1, position: R.pos[k],
         lap_time_ms: clock - (ends[done - 1] ?? 0), last_lap_ms: R.laps_ms[done - 1] ?? 0,
         x: R.x[k] / 10, y: R.y[k] / 10, z: R.z[k] / 10, speed_kmh: R.kmh[k], gear: R.gear[k], slip: R.slip[k]?.map(v => v / 100),
         health: R.hp?.[k] ?? null, damage: R.dmg?.[k]?.map(v => v / 100) ?? null,
