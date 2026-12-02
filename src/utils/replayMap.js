@@ -5,7 +5,9 @@
 //   view()  -> what to draw, read fresh on every draw: { race, t, focus, compare, traceMode, inactivePaths, allLaps, highlightAll, scaleMax,
 //              hiddenLines, hiddenDots, labeled, hover, chartMarks: [{ ri, tt, color }], elevation, fmtSpeed (km/h -> text), area: { cx, cy, w, h } }.
 //              Because draw() reads it, wrapping draw() in a Vue watchEffect redraws whenever any of it changes.
-//   onHover(hit, x, y) -> called with { ri, tt } (racer index, exact time) under the pointer, or null.
+//   onHover(hit, x, y) -> called with { ri, tt } (racer index, exact time) under the mouse, or null.
+//   onTap(hit, x, y) -> a touch tap (once it can't be the first half of a double-tap): the line moment under it, or null.
+//   onDoubleTap(zone) -> a touch double-tap: 'left' or 'right' third of the map, or 'middle'.
 // Colors come from the canvas's CSS custom properties (--s1, --ramp-lo, ...), so the page's tokens rule.
 import { SUB, at, hasPos, maxSlip, gearTxt, clamp, lapCrossings } from './raceReplay.js'
 import flagSvg from '../assets/icons/flag.svg?raw'
@@ -54,7 +56,7 @@ export function finishLine(race) {
   return { c, dx, dz, half }   // center, unit direction of travel, half the road's width there
 }
 
-export function createReplayMap(canvas, { view, onHover }) {
+export function createReplayMap(canvas, { view, onHover, onDoubleTap, onTap }) {
   const ctx = canvas.getContext('2d')
   // yaw turns around the vertical axis, pitch is the look-down angle; mode: free | follow | chase
   const cam = { yaw: 0, pitch: 1.0, zoom: 1, px: 0, py: 0, mode: 'free', tgt: null }
@@ -366,13 +368,13 @@ export function createReplayMap(canvas, { view, onHover }) {
   const changed = () => (view().hover ? onHover(null) : draw())
 
   // ---------------------------------------------------------------- hover
-  // The closest point on any visible line, within 14 px: every shown racer's whole gray path, plus the
+  // The closest point on any visible line, within radius px (14 for a mouse): every shown racer's whole gray path, plus the
   // focus/compare racers' colored laps. The curve has SUB points a second, so
   // segment j at fraction u is (j % SUB + u) / SUB of the way from sample floor(j / SUB) to the next.
-  function pick(mx, my) {
+  function pick(mx, my, radius = 14) {
     const v = view()
     if (!v.race) return null
-    let best = null, bestD = 14 * 14
+    let best = null, bestD = radius * radius
     screenCurves.forEach((pts, ri) => {
       const racer = v.race.racers[ri]
       if (v.hiddenLines.has(racer.slot)) return
@@ -396,14 +398,38 @@ export function createReplayMap(canvas, { view, onHover }) {
   }
 
   // ---------------------------------------------------------------- camera input
+  // Mouse: drag rotates (shift- or right-drag pans), the wheel zooms, hovering a line shows that moment.
+  // Touch: one finger rotates; two fingers pan (their midpoint) and pinch-zoom (their spread) at once. A tap shows the
+  // moment under it (onTap, once it can't be the first half of a double-tap); a double-tap is onDoubleTap(third).
   const local = e => { const b = canvas.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top } }
-  let drag = null
-  canvas.addEventListener('pointerdown', e => {
-    drag = { x: e.clientX, y: e.clientY, yaw: cam.yaw, pitch: cam.pitch, px: cam.px, py: cam.py, pan: e.shiftKey || e.button === 2 }
+  // drag right turns the track right; chase owns the heading, follow/chase own the center
+  function rotateFrom(start, dx, dy) {
+    if (cam.mode !== 'chase') cam.yaw = start.yaw - dx * 0.008
+    cam.pitch = clampPitch(start.pitch + dy * 0.008)
+  }
+  function panBy(dx, dy) {
+    if (cam.mode !== 'free') return
+    cam.px += dx
+    cam.py += dy
+  }
+  // zoom by f, keeping the point under (mx, my) where it is
+  function zoomAt(f, mx = area.cx, my = area.cy) {
+    const z = clamp(cam.zoom * f, 0.3, 40)
+    f = z / cam.zoom
+    cam.zoom = z
+    cam.px = mx - area.cx - (mx - area.cx - cam.px) * f
+    cam.py = my - area.cy - (my - area.cy - cam.py) * f
+  }
+  const zoomBy = (f, mx, my) => { zoomAt(f, mx, my); changed() }
+
+  // mouse (and pen)
+  let drag = null   // { x, y, yaw, pitch, pan, lx, ly }: where the drag started, the camera then, the last position
+  function mouseDown(e) {
+    drag = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, yaw: cam.yaw, pitch: cam.pitch, pan: e.shiftKey || e.button === 2 }
     canvas.setPointerCapture(e.pointerId)
     canvas.classList.add('dragging')
-  })
-  canvas.addEventListener('pointermove', e => {
+  }
+  function mouseMove(e) {
     if (!drag) {
       const { x, y } = local(e)
       const onBadge = finishBadges.some(b => Math.hypot(x - b[0], y - b[1]) <= BADGE_R + 2)
@@ -411,31 +437,78 @@ export function createReplayMap(canvas, { view, onHover }) {
       onHover(onBadge ? null : pick(x, y), x, y)
       return
     }
-    const dx = e.clientX - drag.x, dy = e.clientY - drag.y
-    if (drag.pan && cam.mode === 'free') {   // follow/chase own the center, so no pan there
-      cam.px = drag.px + dx
-      cam.py = drag.py + dy
-    } else {
-      if (cam.mode !== 'chase') cam.yaw = drag.yaw - dx * 0.008   // drag right turns the track right; chase owns the heading
-      cam.pitch = clampPitch(drag.pitch + dy * 0.008)
-    }
-    changed()
-  })
-  const endDrag = () => { drag = null; canvas.classList.remove('dragging') }
-  canvas.addEventListener('pointerup', endDrag)
-  canvas.addEventListener('pointercancel', endDrag)
-  canvas.addEventListener('pointerleave', () => { if (!drag && view().hover) onHover(null) })
-  canvas.addEventListener('contextmenu', e => e.preventDefault())
-
-  // zoom by f, keeping the point under (mx, my) where it is
-  function zoomBy(f, mx = area.cx, my = area.cy) {
-    const z = clamp(cam.zoom * f, 0.3, 40)
-    f = z / cam.zoom
-    cam.zoom = z
-    cam.px = mx - area.cx - (mx - area.cx - cam.px) * f
-    cam.py = my - area.cy - (my - area.cy - cam.py) * f
+    if (drag.pan && cam.mode === 'free') panBy(e.clientX - drag.lx, e.clientY - drag.ly)   // (pan-drag rotates in follow/chase)
+    else rotateFrom(drag, e.clientX - drag.x, e.clientY - drag.y)
+    drag.lx = e.clientX
+    drag.ly = e.clientY
     changed()
   }
+  function mouseUp() {
+    drag = null
+    canvas.classList.remove('dragging')
+  }
+
+  // touch
+  const fingers = new Map()   // pointerId -> { x, y } in canvas pixels
+  let one = null              // one-finger rotate: { x, y, t, yaw, pitch, tap }, tap while it hasn't moved
+  let two = null              // two-finger gesture: last { mx, my, spread }
+  let lastTap = null          // { x, y, t }, for double-taps
+  let tapTimer = null
+  const TAP_MOVE = 10, TAP_MS = 300, DOUBLE_MS = 320, DOUBLE_MOVE = 40, TAP_RADIUS = 24   // a finger gets a bigger pick radius
+  const pair = () => { const [a, b] = [...fingers.values()]; return { mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, spread: Math.hypot(a.x - b.x, a.y - b.y) } }
+  const startOne = (p, tap) => { one = { x: p.x, y: p.y, t: performance.now(), yaw: cam.yaw, pitch: cam.pitch, tap } }
+  function touchDown(e) {
+    canvas.setPointerCapture(e.pointerId)
+    fingers.set(e.pointerId, local(e))
+    if (fingers.size === 1) startOne(local(e), true)
+    else if (fingers.size === 2) { one = null; two = pair() }   // a second finger makes it pan + pinch, never a tap
+  }
+  function touchMove(e) {
+    if (!fingers.has(e.pointerId)) return
+    fingers.set(e.pointerId, local(e))
+    if (two && fingers.size >= 2) {
+      const now = pair()
+      panBy(now.mx - two.mx, now.my - two.my)
+      if (two.spread > 0 && now.spread > 0) zoomAt(now.spread / two.spread, now.mx, now.my)
+      two = now
+    } else if (one && fingers.size === 1) {
+      const p = local(e), dx = p.x - one.x, dy = p.y - one.y
+      if (one.tap && Math.hypot(dx, dy) < TAP_MOVE) return
+      one.tap = false
+      rotateFrom(one, dx, dy)
+    } else return
+    changed()
+  }
+  function touchUp(e) {
+    if (!fingers.has(e.pointerId)) return
+    const p = fingers.get(e.pointerId)
+    fingers.delete(e.pointerId)
+    if (fingers.size === 1) { two = null; startOne([...fingers.values()][0], false); return }   // back to rotating, no jump
+    if (fingers.size) return
+    const wasTap = one?.tap && e.type === 'pointerup' && performance.now() - one.t < TAP_MS
+    one = two = null
+    if (!wasTap) return
+    const t = performance.now()
+    clearTimeout(tapTimer)
+    if (lastTap && t - lastTap.t < DOUBLE_MS && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < DOUBLE_MOVE) {
+      lastTap = null
+      onHover(null)
+      const third = p.x / canvas.clientWidth
+      onDoubleTap(third < 1 / 3 ? 'left' : third > 2 / 3 ? 'right' : 'middle')
+      return
+    }
+    lastTap = { x: p.x, y: p.y, t }
+    tapTimer = setTimeout(() => onTap(pick(p.x, p.y, TAP_RADIUS), p.x, p.y), DOUBLE_MS)   // picked then: the view may have moved
+  }
+
+  const byPointer = (mouse, touch) => e => (e.pointerType === 'touch' ? touch : mouse)(e)
+  canvas.addEventListener('pointerdown', byPointer(mouseDown, touchDown))
+  canvas.addEventListener('pointermove', byPointer(mouseMove, touchMove))
+  canvas.addEventListener('pointerup', byPointer(mouseUp, touchUp))
+  canvas.addEventListener('pointercancel', byPointer(mouseUp, touchUp))
+  // (a lifted finger also "leaves", which would drop the card its tap just opened)
+  canvas.addEventListener('pointerleave', byPointer(() => { if (!drag && view().hover) onHover(null) }, () => {}))
+  canvas.addEventListener('contextmenu', e => e.preventDefault())
   canvas.addEventListener('wheel', e => {
     e.preventDefault()
     const p = local(e)

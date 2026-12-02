@@ -60,13 +60,13 @@ export default {
     isHomeRoute() {
       return this.$route && this.$route.name === 'home'
     },
-    // The replay fills the window below the nav, so no footer or floating button over it.
+    // The replay fills the window, so no nav, footer or floating button over it.
     isReplayRoute() {
       return this.$route && this.$route.name === 'replay'
     },
-    // Every page but sign-in gets the real nav, signed in or not.
+    // Every page but sign-in gets the real nav, signed in or not; the replay is full-window, with its own back button.
     showNavBar() {
-      return !this.isLoginRoute
+      return !this.isLoginRoute && !this.isReplayRoute
     }
   },
   mounted() {

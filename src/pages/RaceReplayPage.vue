@@ -1,12 +1,18 @@
 <template>
-  <!-- Theater-style race replay: the 3D map (utils/replayMap.js, a canvas) fills the box below the nav; timing,
-       options, lap times and the playback/charts bar float over it as see-through panels. Races come from a
+  <!-- Theater-style race replay: the 3D map (utils/replayMap.js, a canvas) fills the window; timing, options, results and
+       help float over it as see-through panels (drawers on a phone), under a header and above the playback/charts bar. Races come from a
        dropped collector .json for now (utils/raceReplay.js turns it into time series). -->
-  <div ref="root" class="replay" :style="rootStyle">
+  <div ref="root" class="replay" :class="{ compact, immersive }" :style="rootStyle">
     <canvas id="map" ref="canvas" tabindex="0" role="img"
             aria-label="3D track map with racer positions. Drag to rotate, shift-drag to pan, scroll to zoom, up and down arrows tilt, left and right arrows skip 5 seconds, plus and minus zoom."></canvas>
     <div v-if="!race && !route.params.raceId" class="empty" :style="{ top: `${barH}px`, bottom: `${botH}px` }">
       <strong>Drop a race_*.json here</strong>
+    </div>
+
+    <!-- a double-tap on the map: the sides show which way and how far it skipped (repeats add up), the middle play or pause -->
+    <div v-if="tapFx" :key="tapFx.n" class="tapfx" :class="tapFx.side" aria-hidden="true">
+      <span v-if="tapFx.side === 'middle'" class="tapfx-play"><PlayIcon :playing="!tapFx.playing" :size="34" /></span>
+      <span v-else class="tapfx-skip"><span class="chev">{{ tapFx.side === 'left' ? '«' : '»' }}</span><b>{{ tapFx.secs }} s</b></span>
     </div>
 
     <div v-if="info" class="tip infotip" role="tooltip" :style="info.style" v-html="info.text"></div>
@@ -21,20 +27,35 @@
       </dl>
     </div>
 
-    <header id="bar" ref="bar" class="glass">
-      <h1 id="title">{{ race ? race.track : 'Race replay' }}</h1>
-      <span v-if="race" id="meta" class="ov">{{ race.racers.length }} racers · {{ fmtT(race.end) }}</span>
-      <fieldset class="show" aria-label="Show panels">
-        <label v-for="p in SHOW" :key="p.key">
-          <input :id="p.id" v-model="vis[p.key]" type="checkbox"><span class="ov">{{ p.label }}</span>
-        </label>
-      </fieldset>
-      <div class="right">
+    <header id="bar" ref="bar" class="glass" :class="{ menuopen: menuOpen }">
+      <button id="racelink" type="button" title="Back" aria-label="Back" @click="goBack">
+        <svg width="14" height="24" viewBox="0 0 14 24" aria-hidden="true"><path d="M11 3L3 12l8 9" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+      </button>
+      <!-- the track, then the race facts: in the bar's row on desktop, a subtitle under the track on a phone -->
+      <div id="titleblock">
+        <h1 id="title">{{ race ? race.track : 'Race replay' }}</h1>
+        <span id="facts">
+          <span v-if="race" id="meta" class="ov">{{ race.racers.length }} racers · {{ fmtT(race.end) }}</span>
+          <span id="loadmsg" :class="{ err: loadError }">{{ loadError || loadMsg }}</span>
+        </span>
+      </div>
+      <!-- compact: the panel switches live in a menu, and the bars can be hidden for a full-screen map -->
+      <button v-if="compact" id="panelsbtn" class="cbtn" type="button" :aria-expanded="menuOpen" aria-controls="panelmenu"
+              @click="menuOpen = !menuOpen">Panels</button>
+      <button v-if="compact" id="immbtn" class="cbtn" type="button" aria-label="Full-screen map" title="Full-screen map" @click="immersive = true">
+        <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+      </button>
+      <!-- the page's controls, together at the far right -->
+      <div id="panelmenu" class="right">
+        <fieldset class="show" aria-label="Show panels">
+          <label v-for="p in SHOW" :key="p.key">
+            <input :id="p.id" v-model="vis[p.key]" type="checkbox"><span class="ov">{{ p.label }}</span>
+          </label>
+        </fieldset>
         <label class="row" for="opacity"><span class="ov faint">Panels</span>
           <input id="opacity" v-model.number="opacity" type="range" min="20" max="95" step="5" style="width:110px" :style="fill(opacity, 20, 95)">
           <span class="num" style="width:34px">{{ opacity }}%</span>
         </label>
-        <span id="loadmsg" :class="{ err: loadError }">{{ loadError || loadMsg }}</span>
       </div>
     </header>
 
@@ -205,7 +226,15 @@
       </div>
       <div class="legend">
       <span class="ov">Controls</span>
-      <dl class="help">
+      <dl v-if="isTouch" class="help">
+        <dt>Drag</dt><dd>Rotate</dd>
+        <dt>Two-finger drag</dt><dd>Pan</dd>
+        <dt>Pinch</dt><dd>Zoom</dd>
+        <dt>Tap a line</dt><dd>That moment's details</dd>
+        <dt>Double-tap</dt><dd>Play / pause</dd>
+        <dt>Double-tap left / right</dt><dd>Back / forward 5 s</dd>
+      </dl>
+      <dl v-else class="help">
         <dt>Drag</dt><dd>Rotate</dd>
         <dt>Shift-drag</dt><dd>Pan</dd>
         <dt>Scroll</dt><dd>Zoom</dd>
@@ -239,9 +268,19 @@
       <p v-if="race" id="lapnote" class="note" style="margin-top:8px;max-width:340px">Completed laps only: the game stops every lap timer when the last human finishes, so the final lap isn't here.</p>
     </section>
 
+    <!-- full-screen map (compact): just play/pause and the way back to the controls -->
+    <div v-if="immersive" class="immctl">
+      <button type="button" class="playfab" :aria-label="playing ? 'Pause' : 'Play'" @click="togglePlay"><PlayIcon :playing="playing" /></button>
+      <button type="button" class="cbtn exitfab" aria-label="Show the controls" title="Show the controls" @click="immersive = false">
+        <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+      </button>
+    </div>
+
     <section id="pBottom" ref="bottomEl" class="glass" aria-label="Playback and charts">
       <div class="row">
-        <button id="play" @click="togglePlay">{{ playing ? 'Pause' : 'Play' }}</button>
+        <button id="play" :aria-label="playing ? 'Pause' : 'Play'" :title="`${playing ? 'Pause' : 'Play'} (Space)`" @click="togglePlay">
+          <PlayIcon :playing="playing" :size="compact ? 18 : 20" />
+        </button>
         <span id="clock" class="num">{{ fmtT(t) }}</span>
         <div class="scrub">
           <div class="strack">
@@ -292,7 +331,7 @@ import ReplayChart from '../components/ReplayChart.vue'
 import PartsBadge from '../components/PartsBadge.vue'
 import { classLetterColor } from '../utils/piInfo.js'
 import { formatAssists } from '../utils/assistsFormat.js'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { buildRace, fromStored, at, lapCrossings, lapStart, maxSlip, fmtT, fmtT2, fmtMs, gearTxt, carTxt, clamp } from '../utils/raceReplay.js'
 import { getRace } from '../services/raceService.js'
 import { createReplayMap } from '../utils/replayMap.js'
@@ -331,6 +370,12 @@ const TractionIcon = () => headerIcon(h('g', { transform: 'translate(8 8) scale(
     fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round',
   }),
 ]))
+// play / pause: the playback bar, the full-screen play button and the double-tap flash
+const PlayIcon = ({ playing, size = 18 }) => h('svg', { width: size, height: size, viewBox: '0 0 16 16', 'aria-hidden': 'true' }, playing
+  ? [h('rect', { x: 3.5, y: 2.5, width: 3, height: 11, rx: 0.6, fill: 'currentColor' }), h('rect', { x: 9.5, y: 2.5, width: 3, height: 11, rx: 0.6, fill: 'currentColor' })]
+  : h('path', { d: 'M4.5 2.6v10.8a.6.6 0 0 0 .9.5l8.4-5.4a.6.6 0 0 0 0-1L5.4 2.1a.6.6 0 0 0-.9.5z', fill: 'currentColor' }))
+PlayIcon.props = { playing: Boolean, size: Number }
+
 // the Live timing map toggles: a car dot (a solid disc in a ring) for the dot, a route (an open start dot, a winding path, a solid end dot) for the line, a name tag for the label
 const RouteIcon = ({ size = 22 }) => h('svg', { width: size, height: size, viewBox: '0 0 16 16', 'aria-hidden': 'true', class: 'hicon' }, [
   h('path', { d: 'M5.3 4H10a2 2 0 0 1 0 4H6a2 2 0 0 0 0 4h5', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linecap': 'round' }),
@@ -462,6 +507,51 @@ const timingEl = ref(null), optionsEl = ref(null), lapsEl = ref(null), helpEl = 
 const panelEls = { timing: timingEl, options: optionsEl, laps: lapsEl, help: helpEl }
 const fitH = ref(600), barH = ref(60), botH = ref(220)
 
+// ---------------------------------------------------------------- compact layout (phones) and touch
+// A short or narrow window (a phone either way round) gets a slim header (the race facts as a subtitle, panel switches in
+// a menu), a slimmer playback bar, panels as drawers from the right one at a time, and a full-screen map mode. Desktop-size
+// windows never match, so they keep the floating layout.
+const compactQuery = window.matchMedia('(max-height: 520px), (max-width: 700px)')
+const compact = ref(compactQuery.matches)
+const onCompactChange = e => { compact.value = e.matches }
+// a touchscreen-first device: the Controls list shows the map's gestures instead of mouse and keys
+const isTouch = window.matchMedia('(hover: none) and (pointer: coarse)').matches
+const menuOpen = ref(false), immersive = ref(false)
+const PANELS = Object.keys(panelEls)
+// one drawer at a time: opening one closes the others (and the menu that opened it)
+watch(() => PANELS.map(k => vis[k]), (now, was) => {
+  if (!compact.value) return
+  const opened = PANELS.find((k, i) => now[i] && !was?.[i])
+  if (opened) { PANELS.forEach(k => { if (k !== opened) vis[k] = false }); menuOpen.value = false }
+})
+watch(compact, on => {
+  menuOpen.value = immersive.value = false
+  if (on) { const keep = PANELS.find(k => vis[k]); PANELS.forEach(k => { if (k !== keep) vis[k] = false }) }
+  nextTick(layout)
+}, { immediate: true })
+// a double-tap on the map: the middle plays / pauses, the sides skip 5 s; each flashes what it did (skips add up)
+const tapFx = ref(null)   // { side, secs, playing, n }; n restarts the flash on every tap
+let tapFxTimer = null
+function onDoubleTap(zone) {
+  const n = (tapFx.value?.n ?? 0) + 1
+  if (zone === 'middle') {
+    togglePlay()
+    tapFx.value = { side: zone, playing: playing.value, n }   // shows what it just did: ▶ when it started playing
+  } else {
+    skip(zone === 'left' ? -5 : 5)
+    const again = tapFx.value?.side === zone
+    tapFx.value = { side: zone, secs: (again ? tapFx.value.secs : 0) + 5, n }
+  }
+  clearTimeout(tapFxTimer)
+  tapFxTimer = setTimeout(() => { tapFx.value = null }, 750)
+}
+// a tap on the map: a line shows its moment; otherwise it closes an open card, or else (compact) toggles full screen
+function onMapTap(hit, x, y) {
+  if (hit) onHover(hit, x, y)
+  else if (hover.value) onHover(null)
+  else if (compact.value) { immersive.value = !immersive.value; menuOpen.value = false }
+}
+
 const racers = computed(() => race.value?.racers ?? [])
 const end = computed(() => race.value?.end ?? 1)
 const bySlot = slot => racers.value.find(racer => racer.slot === slot)
@@ -527,10 +617,16 @@ async function openFile(file) {
   }
 }
 
+const route = useRoute(), router = useRouter()
+// the header's back chevron: the previous page in this tab, like the browser's Back; with none on this site (a shared
+// link, a new tab), this race's own page, or home for a dropped file
+function goBack() {
+  if (window.history.state?.back) router.back()
+  else router.push(route.params.raceId ? `/race/${route.params.raceId}` : '/')
+}
 // /replay/<raceId>: the race row (names, cars, track) plus its replay file from R2, which the browser un-gzips
 // (it's served with Content-Encoding: gzip). Stored racers are in finishing order, so the driver who logged the
 // race is slot place - 1.
-const route = useRoute()
 async function openStored(id) {
   loadError.value = ''
   loadMsg.value = 'Loading replay…'
@@ -632,9 +728,10 @@ const seek = s => { t.value = s }
 // ---------------------------------------------------------------- the 3D map
 let map = null
 let stopDrawing = null
-// the free view centers the track between the top bar and the bottom panel (side panels float, so they don't shift it)
+// the free view centers the track between the header and the playback bar (side panels float, so they don't shift it);
+// full screen, between the window's edges
 function viewArea() {
-  const top = barH.value, bottom = fitH.value - botH.value - 16, w = root.value.clientWidth
+  const bars = !immersive.value, top = bars ? barH.value : 0, bottom = fitH.value - (bars ? botH.value : 0) - 16, w = root.value.clientWidth
   return { cx: w / 2, cy: (top + bottom) / 2, w, h: Math.max(160, bottom - top) }
 }
 const view = () => ({
@@ -666,6 +763,8 @@ watch([traceMode, () => scaleMax[traceMode.value], focus, compare, () => ({ ...p
 
 // ---------------------------------------------------------------- playback
 let lastFrame = null
+// jump the replay by s seconds (arrow keys, double-taps on the map's sides)
+const skip = s => { t.value = clamp(t.value + s, 0, end.value) }
 function togglePlay() {
   if (!race.value) return
   playing.value = !playing.value
@@ -691,7 +790,7 @@ const arrowsAreTheirs = el => el && (el.isContentEditable || el.tagName === 'SEL
 function onKeydown(e) {
   if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && race.value && !e.altKey && !e.ctrlKey && !e.metaKey && !arrowsAreTheirs(document.activeElement)) {
     e.preventDefault()
-    t.value = clamp(t.value + (e.key === 'ArrowRight' ? 5 : -5), 0, end.value)
+    skip(e.key === 'ArrowRight' ? 5 : -5)
     return
   }
   if (e.code !== 'Space' || spaceIsTheirs(document.activeElement)) return
@@ -708,7 +807,7 @@ const dragging = ref(null)
 // a hidden panel slides toward its nearer side edge; -100% is its own width, so no measuring needed
 function panelStyle(key) {
   const p = place[key]
-  if (!p) return {}
+  if (!p || compact.value) return {}   // compact: drawers, placed by CSS
   const W = root.value?.clientWidth ?? 0, nearLeft = p.left < W / 2
   return { left: `${p.left}px`, top: `${p.top}px`, '--offx': nearLeft ? `calc(-100% - ${p.left + 24}px)` : `${W - p.left + 24}px` }
 }
@@ -738,6 +837,7 @@ watch(() => [vis.charts, vis.options, vis.laps, vis.timing, vis.help], () => nex
 function startDrag(key, e) {
   if (e.button !== 0 || e.target.closest('button')) return
   e.preventDefault()
+  if (compact.value) return swipeDrawer(key, e)
   const handle = e.currentTarget, ox = e.clientX - place[key].left, oy = e.clientY - place[key].top
   const W = root.value.clientWidth, el = panelEls[key].value
   handle.setPointerCapture(e.pointerId)
@@ -757,6 +857,24 @@ function startDrag(key, e) {
   handle.addEventListener('pointerup', up)
   handle.addEventListener('pointercancel', up)
 }
+// compact: a drawer follows a finger dragging its title bar right, and closes past 60 px (or springs back)
+function swipeDrawer(key, e) {
+  const handle = e.currentTarget, el = panelEls[key].value, x0 = e.clientX
+  handle.setPointerCapture(e.pointerId)
+  dragging.value = key
+  const move = ev => { el.style.transform = `translateX(${Math.max(0, ev.clientX - x0)}px)` }
+  const up = ev => {
+    handle.removeEventListener('pointermove', move)
+    handle.removeEventListener('pointerup', up)
+    handle.removeEventListener('pointercancel', up)
+    dragging.value = null
+    el.style.transform = ''
+    if (ev.type === 'pointerup' && ev.clientX - x0 > 60) vis[key] = false
+  }
+  handle.addEventListener('pointermove', move)
+  handle.addEventListener('pointerup', up)
+  handle.addEventListener('pointercancel', up)
+}
 // double-click a title bar: back to its default spot
 function unpin(key, e) {
   if (e.target.closest('button')) return
@@ -766,9 +884,9 @@ function unpin(key, e) {
 }
 
 // ---------------------------------------------------------------- page lifecycle
-// the replay fills the window below the site's nav
+// the replay fills the window (from wherever it starts; a landscape phone is only ~360-460 px tall)
 function fit() {
-  fitH.value = Math.max(480, window.innerHeight - root.value.getBoundingClientRect().top - window.scrollY)
+  fitH.value = Math.max(240, window.innerHeight - root.value.getBoundingClientRect().top - window.scrollY)
 }
 let resizeTimer
 function onResize() {
@@ -786,7 +904,8 @@ const barsResized = new ResizeObserver(() => layout())
 
 onMounted(() => {
   fit()
-  map = createReplayMap(canvas.value, { view, onHover })
+  map = createReplayMap(canvas.value, { view, onHover, onTap: onMapTap, onDoubleTap })
+  compactQuery.addEventListener('change', onCompactChange)
   stopDrawing = watchEffect(() => { void prefsStore.darkMode; map.draw() })   // draw() reads view(), so any change it shows redraws; plus theme flips
   barsResized.observe(bar.value)
   barsResized.observe(bottomEl.value)
@@ -800,6 +919,8 @@ onBeforeUnmount(() => {
   playing.value = false
   stopDrawing?.()
   barsResized.disconnect()
+  clearTimeout(tapFxTimer)
+  compactQuery.removeEventListener('change', onCompactChange)
   clearTimeout(resizeTimer)
   document.removeEventListener('keydown', onKeydown, true)
   document.removeEventListener('keyup', onKeyup, true)
@@ -868,7 +989,12 @@ onBeforeUnmount(() => {
 
 #bar { left: 0; right: 0; top: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 20px;
   background: rgba(var(--glass-rgb), min(.92, calc(var(--op) + .15))); border-width: 0 0 1px; }
+/* back, before the track name: a bare chevron, phone-style, with a 36px tap target (unset: not the bar's boxed buttons) */
+#racelink { all: unset; box-sizing: border-box; cursor: pointer; display: inline-grid; place-items: center; width: 28px; height: 36px; margin-right: -6px; color: var(--fg); }
+#racelink:hover { color: var(--accent); }
+#racelink:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 #title { font-family: var(--display); font-weight: 400; font-size: 32px; line-height: .86; margin: 0; }
+#titleblock, #facts { display: contents; }   /* desktop: the title, meta and load message are items in the bar's row */
 #meta, #loadmsg { color: var(--muted); }
 #loadmsg { font-size: 14px; }
 .show { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; border: 0; }
@@ -916,7 +1042,7 @@ button.on { background: var(--fg); color: var(--panel); border-color: var(--fg);
 #zin, #zout { font-size: 20px; letter-spacing: 0; }
 #heights .mult { font-size: 15px; letter-spacing: .05em; }
 #speeds { min-height: 44px; }
-#play { background: var(--accent); border-color: var(--accent); color: #fff; min-width: 84px; min-height: 44px; }
+#play { background: var(--accent); border-color: var(--accent); color: #fff; min-width: 56px; min-height: 44px; padding: 0; display: inline-grid; place-items: center; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .seg { display: inline-flex; gap: 4px; }
 .field { display: flex; flex-direction: column; gap: 6px; }
@@ -1047,4 +1173,75 @@ tr.compare + tr.setup td:first-child { box-shadow: inset 3px 0 0 var(--s2); }
 .cartip dl { display: grid; grid-template-columns: auto auto; gap: 3px 14px; margin: 0; align-items: center; }
 .cartip dt { color: var(--faint); font-size: 11.5px; letter-spacing: .2em; text-transform: uppercase; }
 .cartip dd { margin: 0; text-align: right; color: var(--fg); font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* ================================================================ compact layout (phones; see `compact` in the script) */
+.cbtn { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; min-width: 36px; height: 36px; padding: 0 8px;
+  color: var(--fg); border: 1px solid var(--line); cursor: pointer; font: 500 11.5px/1 var(--body); letter-spacing: .18em; text-transform: uppercase; }
+.cbtn[aria-expanded="true"] { background: var(--fg); color: var(--panel); border-color: var(--fg); }
+.cbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* header: one row; the track over a one-line subtitle of the race facts, then the Panels menu and full screen */
+.replay.compact #bar { flex-wrap: nowrap; gap: 8px; padding: 6px max(10px, env(safe-area-inset-right, 0px)) 6px max(10px, env(safe-area-inset-left, 0px)); }
+.replay.compact #racelink { flex: none; }
+.replay.compact #titleblock { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 0 1 auto; }
+.replay.compact #title { font-size: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-top: 3px; }
+.replay.compact #facts { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; line-height: 1.2; color: var(--muted); }
+.replay.compact #facts > span { font: inherit; letter-spacing: normal; text-transform: none; }   /* one plain run, not meta's spaced caps */
+.replay.compact #meta + #loadmsg:not(:empty)::before { content: " · "; }
+.replay.compact #panelsbtn { margin-left: auto; }
+.replay.compact #panelmenu { display: none; }
+.replay.compact #bar.menuopen #panelmenu { display: flex; position: absolute; right: 8px; top: calc(100% + 6px); margin: 0; padding: 8px;
+  background: rgba(var(--glass-rgb), .96); border: 1px solid var(--line); box-shadow: 0 12px 30px rgba(0, 0, 0, .25); z-index: 6; }
+.replay.compact #panelmenu .show { flex-direction: column; }
+.replay.compact #panelmenu label.row { display: none; }   /* the opacity slider: not worth the room on a phone */
+
+/* playback bar: tighter, a ▶ icon, and the scrubber's Start / Finish words dropped (L2… stay) */
+.replay.compact #pBottom { left: 8px; right: 8px; bottom: max(8px, env(safe-area-inset-bottom, 0px)); padding: 6px 10px; }
+.replay.compact #pBottom > .row { flex-wrap: nowrap; gap: 8px; }
+.replay.compact #play { min-width: 44px; }
+.replay.compact #clock { font-size: 14px; min-width: 5ch; }
+.replay.compact #duration { display: none; }
+.replay.compact .slabels span:first-child, .replay.compact .slabels span:last-child { display: none; }
+
+/* panels: drawers from the right, one at a time, between the header and the playback bar, leaving the map in view on the
+   left; drag the title bar right (or ×) to close */
+.replay.compact .float { left: auto; right: 0; top: var(--barH); bottom: calc(var(--botH) + max(8px, env(safe-area-inset-bottom, 0px)) + 6px);
+  max-height: none; z-index: 4; border-width: 0 0 0 1px;
+  padding-left: 22px; padding-right: max(14px, env(safe-area-inset-right, 0px));
+  background: rgba(var(--glass-rgb), .97); box-shadow: -12px 0 30px rgba(0, 0, 0, .2); }
+.replay.compact :is(#pTiming, #pOptions, #pLaps, #pHelp) { width: min(440px, 72%); max-width: none; }   /* (each panel sets its own width) */
+.replay.compact .float.off { transform: translateX(105%); }
+.replay.compact .float .ph { cursor: default; }
+.replay.compact .float::before { content: ""; position: absolute; left: 7px; top: 50%; width: 4px; height: 40px; border-radius: 2px;
+  background: rgba(var(--ink-rgb), .25); transform: translateY(-50%); }   /* the drawer's grab handle */
+
+/* full-screen map: the bars and drawers slide away; a play button and the way back stay */
+.replay.immersive #bar { transform: translateY(-100%); }
+.replay.immersive #pBottom { transform: translateY(calc(100% + 24px)); }
+.replay.immersive .float { opacity: 0; visibility: hidden; pointer-events: none; }
+.immctl { position: absolute; left: max(12px, env(safe-area-inset-left, 0px)); bottom: max(12px, env(safe-area-inset-bottom, 0px)); z-index: 3;
+  display: flex; gap: 8px; align-items: center; }
+.immctl .playfab { all: unset; display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; background: var(--accent); color: #FFFFFF;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, .3); cursor: pointer; }
+.immctl .playfab:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+.immctl .exitfab { width: 40px; height: 40px; background: rgba(var(--glass-rgb), .9); }
+
+/* the double-tap flash: a shaded arc over the tapped side with the direction and seconds, or a play / pause badge mid-map */
+.tapfx { position: absolute; top: var(--barH); bottom: var(--botH); width: 34%; z-index: 1; pointer-events: none;
+  display: grid; place-items: center; background: rgba(var(--ink-rgb), .12); animation: tapfx .75s ease-out forwards; }
+.replay.immersive .tapfx { top: 0; bottom: 0; }
+.tapfx.left { left: 0; border-radius: 0 50% 50% 0 / 0 50% 50% 0; }
+.tapfx.right { right: 0; border-radius: 50% 0 0 50% / 50% 0 0 50%; }
+.tapfx.middle { left: 33%; background: none; }
+.tapfx-skip { display: grid; justify-items: center; gap: 2px; color: var(--fg); font: 700 15px/1 var(--body); font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 8px rgba(var(--glass-rgb), .9); }
+.tapfx .chev { font-size: 34px; line-height: .8; animation: tapfx-chev .75s ease-out; }
+.tapfx.left .chev { --dx: -10px; }
+.tapfx.right .chev { --dx: 10px; }
+.tapfx-play { display: grid; place-items: center; width: 76px; height: 76px; border-radius: 50%; background: rgba(var(--ink-rgb), .55);
+  color: var(--panel); animation: tapfx-pop .75s ease-out; }
+@keyframes tapfx { 0% { opacity: 0; } 15% { opacity: 1; } 70% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes tapfx-chev { from { transform: translateX(0); } to { transform: translateX(var(--dx)); } }
+@keyframes tapfx-pop { from { transform: scale(.8); } to { transform: scale(1.12); } }
+@media (prefers-reduced-motion: reduce) { .tapfx, .tapfx .chev, .tapfx-play { animation: none; } }
 </style>
