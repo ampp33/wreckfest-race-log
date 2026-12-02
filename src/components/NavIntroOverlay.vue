@@ -1,7 +1,7 @@
 <template>
   <!-- One-time introduction to the scope nav, shown the first time a signed-in
        user lands on a page with the NavBar. Everything is washed in the accent
-       colour except the nav's scope controls (`data-nav-intro` in NavBar.vue —
+       color except the nav's scope controls (`data-nav-intro` in NavBar.vue —
        the scope and class icons and the views from 1200px, the scope and class
        icons and menu button below that), which a white arrow points at. Dismissing it is remembered
        per user, in this browser. -->

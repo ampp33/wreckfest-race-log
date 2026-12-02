@@ -32,3 +32,11 @@ export async function getFastestLaps(piClass = null, vehicleId = null, excludeVe
   if (error) throw error
   return data ?? []
 }
+
+// Every visible driver, alphabetical, with joined_at, race_count,
+// last_race_at and top_server (their most-raced server).
+export async function getPublicUsers() {
+  const { data, error } = await supabase.rpc('get_public_users')
+  if (error) throw error
+  return (data ?? []).map(row => ({ ...row, race_count: Number(row.race_count) }))
+}

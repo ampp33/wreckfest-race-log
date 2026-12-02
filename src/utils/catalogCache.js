@@ -1,8 +1,8 @@
-// Stale-while-revalidate for the small, rarely-changing catalogue (tracks,
+// Stale-while-revalidate for the small, rarely-changing catalog (tracks,
 // vehicles): resolves at once with the copy saved by the previous visit and
 // refreshes that copy in the background, so a fresh page load skips a round
 // trip. With nothing saved yet (first visit, private window) it waits on the
-// fetch. A catalogue change reaches the page one visit late.
+// fetch. A catalog change reaches the page one visit late.
 export function cachedCatalog(key, fetchFresh) {
   const fresh = fetchFresh().then(data => {
     try { localStorage.setItem(key, JSON.stringify(data)) } catch { /* storage full or blocked */ }

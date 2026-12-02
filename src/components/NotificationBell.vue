@@ -122,7 +122,7 @@ const drawerTransition = {
   leaveFromClass: 'grid-rows-[1fr]',
   leaveToClass: 'grid-rows-[0fr]'
 }
-// Mobile is a red slab like NavBar's menu drawer, so every colour flips to
+// Mobile is a red slab like NavBar's menu drawer, so every color flips to
 // white-on-red there; desktop stays ink-on-page with red accents.
 const panelClass = computed(() =>
   isMobile.value

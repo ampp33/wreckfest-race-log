@@ -33,7 +33,7 @@ import { fmtT, lapCrossings, at, clamp } from '../utils/raceReplay.js'
 
 const props = defineProps({
   race: { type: Object, required: true },
-  series: { type: Array, required: true },     // [{ R, color: '--s1', off: seconds, width }], focus first
+  series: { type: Array, required: true },     // [{ racer, color: '--s1', off: seconds, width }], focus first
   value: { type: Function, required: true },   // sample -> number | null
   format: { type: Function, required: true },  // number -> readout text
   max: { type: Number, default: null },        // y-axis top; null = data max rounded up to 50s
@@ -53,7 +53,7 @@ const bottom = computed(() => props.height - (props.timeAxis ? 18 : 4))
 const X = s => L + (s / props.race.end) * (W.value - L - RM)
 const ymax = computed(() => {
   if (props.max != null) return props.max
-  const vals = props.series.flatMap(s => s.R.rows.map(r => r && props.value(r))).filter(v => v != null)
+  const vals = props.series.flatMap(s => s.racer.rows.map(sample => sample && props.value(sample))).filter(v => v != null)
   return Math.ceil(Math.max(10, ...vals) / 50) * 50
 })
 const Y = v => TOP + (1 - v / ymax.value) * (bottom.value - TOP)
@@ -63,7 +63,7 @@ const grid = computed(() => [0, 1, 2].map(k => {
   return { v, y: Y(v), label: props.percent ? `${Math.round(v * 100)}%` : v }
 }))
 // the focus racer's lap starts, as faint dividers
-const dividers = computed(() => (props.series[0] ? lapCrossings(props.race, props.series[0].R).map(c => X(c.start)) : []))
+const dividers = computed(() => (props.series[0] ? lapCrossings(props.race, props.series[0].racer).map(c => X(c.start)) : []))
 const axis = computed(() => {
   const step = props.race.end > 240 ? 60 : 30, out = []
   for (let s = 0; s <= props.race.end; s += step) out.push({ s, x: X(s), label: fmtT(s).replace(/\.0$/, '') })
@@ -72,13 +72,13 @@ const axis = computed(() => {
 // compare under focus; points shifted past either end are clipped
 const paths = computed(() => props.series.slice().reverse().map(s => {
   let d = '', penDown = false
-  s.R.rows.forEach((r, i) => {
-    const v = r && props.value(r), x = props.race.T[i] + s.off
+  s.racer.rows.forEach((sample, i) => {
+    const v = sample && props.value(sample), x = props.race.T[i] + s.off
     if (v == null || x < 0 || x > props.race.end) { penDown = false; return }
     d += `${penDown ? 'L' : 'M'}${X(x).toFixed(1)},${Y(v).toFixed(1)}`
     penDown = true
   })
-  return { key: s.R.slot, d, color: s.color, width: s.width }
+  return { key: s.racer.slot, d, color: s.color, width: s.width }
 }))
 
 // hover readout
@@ -106,9 +106,9 @@ function onMove(e) {
 const tipStyle = computed(() => ({ left: `${tipLeft.value}px`, bottom: `${props.height + 6}px` }))
 const tipRows = computed(() => props.series.map(s => {
   const src = hoverT.value - s.off
-  const r = src >= 0 && src <= props.race.end ? at(props.race, s.R, src) : null   // between samples, as the line is drawn
-  const v = r && props.value(r)
-  return { key: s.R.slot, color: s.color, value: v != null ? props.format(v) : '—', who: s.R.name + (s.off ? ` at ${fmtT(src)}` : '') }
+  const sample = src >= 0 && src <= props.race.end ? at(props.race, s.racer, src) : null   // between samples, as the line is drawn
+  const v = sample && props.value(sample)
+  return { key: s.racer.slot, color: s.color, value: v != null ? props.format(v) : '—', who: s.racer.name + (s.off ? ` at ${fmtT(src)}` : '') }
 }))
 
 let resize = null

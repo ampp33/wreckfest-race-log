@@ -31,7 +31,7 @@ const TIER_LABELS = { stock: 'Stock', street: 'Street', sport: 'Sport', race: 'R
 
 // The plugin sends the game's raw preset names ("racing", not "race"), and
 // the engine can be a raw part name that fits no tier (e.g. "bigrig").
-// Anything unrecognised — tournament parts included — is 'other'.
+// Anything unrecognized — tournament parts included — is 'other'.
 function tierOf(raw) {
   const v = String(raw).toLowerCase()
   if (v === 'racing') return 'race'

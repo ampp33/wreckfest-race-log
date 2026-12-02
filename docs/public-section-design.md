@@ -71,7 +71,7 @@ owner-only `races` table. Splitting the table instead means:
   `user_details` so it can be public and user-editable without exposing or
   letting users change ban status (`user_details.display_name`, never used,
   is dropped).
-- **Catalogue** (`tracks`, `track_variations`, `vehicles`) — readable by
+- **Catalog** (`tracks`, `track_variations`, `vehicles`) — readable by
   `anon` too.
 
 ### Functions
@@ -182,7 +182,7 @@ default login redirect go to `/community/leaderboard`.
 ## Rollout
 
 1. **Database and profile** — *done.* `races_private` split, `profiles`,
-   opt-out RLS, catalogue open to anon, `pi_class`, indexes; services filter
+   opt-out RLS, catalog open to anon, `pi_class`, indexes; services filter
    by user explicitly; `/settings/profile`; News post announcing the change.
    Shipping this before any public page exists gives existing users a window
    to opt out. **The frontend and `schema.sql` must deploy together** — the old

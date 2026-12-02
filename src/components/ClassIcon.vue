@@ -1,6 +1,6 @@
 <template>
   <!-- Which car class the nav is filtered to: the class letter, or for every
-       class a 2×2 of the four class colours. Sized and coloured by the parent. -->
+       class a 2×2 of the four class colors. Sized and colored by the parent. -->
   <svg
     v-if="!cls"
     class="inline-block"

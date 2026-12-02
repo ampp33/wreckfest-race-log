@@ -765,7 +765,7 @@ export default {
     rangeEnd() {
       return Math.min(this.total, this.currentPage * this.pageSize)
     },
-    // At most five numbered buttons, kept centred on the current page and
+    // At most five numbered buttons, kept centered on the current page and
     // clamped so the window never runs off either end of the range.
     pageWindow() {
       const span = 5
@@ -896,7 +896,7 @@ export default {
       }
     },
     // Name lookups for the track/vehicle columns, kept (non-reactively) so
-    // loadMore() can decorate later pages without refetching the catalogue.
+    // loadMore() can decorate later pages without refetching the catalog.
     buildLookups(tracks, vehicles) {
       this.vehicleMap = Object.fromEntries(vehicles.map(v => [v.id, v.name]))
       this.variationMap = {}

@@ -16,7 +16,7 @@ produced by a four-stage pipeline that ends in
 public/track-variation-images/*.png   (source artwork)
         │  trace-track-paths.mjs      automatic trace
         ▼
-   traced centrelines
+   traced centerlines
         │  make-line-editor.mjs       seed a hand-editing UI
         ▼
    line-editor.html  ──(you draw)──►  exported JSON
@@ -32,7 +32,7 @@ node tools/trace-track-paths.mjs > public/track-paths.json
 ```
 
 Traces every variation PNG into a smoothed 110-point polyline in a 620×540
-viewBox. The interesting part is that it follows the **centreline** of the
+viewBox. The interesting part is that it follows the **centerline** of the
 track ribbon, not its outline — an outline walk sits half a ribbon-width off
 everywhere and cuts across every pinch. `tools/centreline.mjs` recovers the
 midline with a chamfer distance transform.
@@ -42,7 +42,7 @@ Two things defeat it, both handled honestly rather than fudged:
 - The **direction arrow** is a separate ink blob, and the topmost ink pixel
   lands on it, which used to send the boundary walk around the arrowhead.
   `largestBlob()` in `tools/trace-lib.mjs` isolates the circuit.
-- **Branching layouts** (figure-8s, self-crossing routes) have a centreline
+- **Branching layouts** (figure-8s, self-crossing routes) have a centerline
   that's a *graph*, not a curve. Choosing a route through a junction is a fact
   about the track, not about the picture, so no amount of precision fixes it.
   Those are detected by measuring whether the resulting line actually lies on
@@ -135,7 +135,7 @@ editor. There is no migrations directory and there are no edge functions.
 | File | Purpose |
 | --- | --- |
 | `schema.sql` | The entire schema, RLS policies and RPC functions in one idempotent script. Re-running it is how schema changes get applied. |
-| `seed.sql` | The shared catalogue — 38 tracks, 98 variations, 84 vehicles, generated from the Wreckfest fandom wiki. Idempotent. |
+| `seed.sql` | The shared catalog — 38 tracks, 98 variations, 84 vehicles, generated from the Wreckfest fandom wiki. Idempotent. |
 | `admin_setup.sql` | One-time bootstrap granting the `admin` role to a named email. Edit the address before running. |
 
 ## Local-only directories

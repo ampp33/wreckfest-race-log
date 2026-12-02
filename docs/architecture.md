@@ -4,7 +4,7 @@
 
 Wreckfest Race Log is a **static single-page app with no custom backend**. Vue
 3 is compiled by Vite into plain files, those files are served by GitHub Pages,
-and every piece of dynamic behaviour is a direct call from the browser to
+and every piece of dynamic behavior is a direct call from the browser to
 Supabase (Postgres + Auth) over PostgREST.
 
 ```
@@ -65,8 +65,8 @@ resolving the session.
 | --- | --- |
 | `supabase.js` | The shared client. Everything else imports this. Uses `flowType: 'pkce'` deliberately — PKCE returns the OAuth code as `?code=` rather than a `#access_token=` fragment, which would otherwise collide with the hash router. |
 | `authService.js` | Sign in/up (password, Google, Discord), sign out, session, auth-change subscription. |
-| `trackService.js` | Track + variation catalogue lookups by slug. |
-| `vehicleService.js` | Vehicle catalogue. |
+| `trackService.js` | Track + variation catalog lookups by slug. |
+| `vehicleService.js` | Vehicle catalog. |
 | `raceService.js` | Race CRUD, per-variation and all-races queries, bulk import, vehicle→PI map. Every read filters on `user_id` explicitly (see [Data model](#data-model)); writes split notes into `races_private`. |
 | `goalService.js` | Per-variation goal lap times. |
 | `annotationService.js` | Track-map pins for a variation. |
@@ -196,7 +196,7 @@ database says no.
 Defined in [`../supabase/schema.sql`](../supabase/schema.sql), seeded by
 [`../supabase/seed.sql`](../supabase/seed.sql).
 
-**Shared catalogue** (read-only to everyone, signed in or not; no per-user rows):
+**Shared catalog** (read-only to everyone, signed in or not; no per-user rows):
 
 - `tracks` — 38 base-game tracks (name, slug, image)
 - `track_variations` — 98 route variations, FK to `tracks`
@@ -290,14 +290,14 @@ Full request/response contract: [external-api.md](external-api.md).
 - `index.html` carries the SEO/Open Graph metadata and a JSON-LD block by hand;
   it isn't generated.
 
-## Global behaviours in `App.vue`
+## Global behaviors in `App.vue`
 
 The shell mounts the NavBar (for signed-out visitors too, except on `/plugin`,
 which carries its own `PublicHeader`, and `/login`, which has none), the modals any screen can
 open (Quick Add, track search, prep for race, feedback, toasts), `NavIntroOverlay` (a
 one-time walkthrough of the scope nav, shown to each signed-in user once per
 browser: everything but the nav's `data-nav-intro` controls is washed in the
-accent colour, with screenshots from `public/images/getting-started/nav-*`),
+accent color, with screenshots from `public/images/getting-started/nav-*`),
 and the document-level keyboard shortcuts, which are suppressed whenever focus
 is in an input:
 

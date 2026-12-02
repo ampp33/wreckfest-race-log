@@ -1,6 +1,6 @@
 <template>
   <!-- Whose races, at a glance: a globe for everyone, a person for you,
-       another driver's first letter. Sized and coloured by the parent. -->
+       another driver's first letter. Sized and colored by the parent. -->
   <span v-if="kind === 'everyone'" class="inline-block" :class="iconClass" v-html="globeIcon"></span>
   <span v-else-if="kind === 'you'" class="inline-block" :class="iconClass" v-html="personIcon"></span>
   <span v-else class="font-black leading-none">{{ initial }}</span>
