@@ -328,6 +328,7 @@
 import { ref, reactive, shallowRef, computed, watch, watchEffect, nextTick, onMounted, onBeforeUnmount, h } from 'vue'
 import ReplayChart from '../components/ReplayChart.vue'
 import PartsBadge from '../components/PartsBadge.vue'
+import { useEventListener } from '../composables/useEventListener.js'
 import { classLetterColor } from '../utils/piInfo.js'
 import { formatAssists } from '../utils/assistsFormat.js'
 import { useRoute, useRouter } from 'vue-router'
@@ -523,11 +524,19 @@ watch(() => PANELS.map(k => vis[k]), (now, was) => {
   const opened = PANELS.find((k, i) => now[i] && !was?.[i])
   if (opened) { PANELS.forEach(k => { if (k !== opened) vis[k] = false }); menuOpen.value = false }
 })
+// a phone starts with the map clear: every panel and the charts closed (the Panels menu opens them)
 watch(compact, on => {
   menuOpen.value = immersive.value = false
-  if (on) { const keep = PANELS.find(k => vis[k]); PANELS.forEach(k => { if (k !== keep) vis[k] = false }) }
+  if (on) { PANELS.forEach(k => { vis[k] = false }); vis.charts = false }
   nextTick(layout)
 }, { immediate: true })
+// the Panels menu closes on a press anywhere outside it (or its button), or on Escape
+useEventListener(document, 'pointerdown', e => {
+  if (menuOpen.value && !e.target.closest('#panelmenu, #panelsbtn')) menuOpen.value = false
+})
+useEventListener(document, 'keydown', e => {
+  if (e.key === 'Escape') menuOpen.value = false
+})
 // a double-tap on the map: the middle plays / pauses, the sides skip 5 s; each flashes what it did (skips add up)
 const tapFx = ref(null)   // { side, secs, playing, n }; n restarts the flash on every tap
 let tapFxTimer = null
