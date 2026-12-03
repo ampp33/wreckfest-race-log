@@ -14,7 +14,7 @@
 // Up / Down tilt and + / - zoom when the map has focus (Left / Right are the page's 5 s skip).
 // Colors come from the canvas's CSS custom properties (--s1, --ramp-lo, ...), so the page's tokens rule.
 import { Deck, OrbitView, OrbitViewport } from '@deck.gl/core'
-import { PathLayer } from '@deck.gl/layers'
+import { PathLayer, ScatterplotLayer, TextLayer } from '@deck.gl/layers'
 import { SUB, at, hasPos, maxSlip, gearTxt, clamp, lapCrossings } from './raceReplay.js'
 import flagSvg from '../assets/icons/flag.svg?raw'
 
@@ -120,7 +120,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
 
   let race = null, elevation = 3, finish = null, finishBadges = []   // badges: [[x, y]] on screen, for hover
   let mode = 'free', viewState = null, baseZoom = 0, lastV = null
-  let grayKey = '', grayRuns = [], lapKey = '', lapRuns = [], borderRuns = []
+  let grayKey = '', grayRuns = [], lapKey = '', lapRuns = [], borderRuns = [], resetMarks = []
 
   // world position: elevation exaggerated, z flipped (the game is left-handed: unflipped, the track renders mirrored)
   const pos = (x, y, z) => [x, y * elevation, -z]
@@ -310,7 +310,17 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
       })
       // a racer whose gray path is off keeps its wide gray border under the colored lap, so it stands out
       borderRuns = lapRuns.filter(run => !wholePath(v, racers[run.ri]))
-    }
+      // resets on the lines being drawn: where each car was taken from, and where it was put back
+      resetMarks = racers.flatMap((r, ri) => {
+        const whole = wholePath(v, r), colored = ri === ci || ri === fi
+        if (!shown(r) || (!whole && !colored)) return []
+        const onLine = whole ? () => true : onLapPoint(v, r)
+        return r.joined.flatMap((joined, i) => {
+          const from = r.rows[i], to = r.rows[i + 1]
+          if (joined || !hasPos(from) || !hasPos(to) || !(onLine(i * SUB) || onLine((i + 1) * SUB))) return []   // driven, a gap, or off the line
+          return [{ p: pos(from.x, from.y, from.z), landing: false }, { p: pos(to.x, to.y, to.z), landing: true }]
+        })
+      })    }
 
     const line = (id, data, props) => new PathLayer({
       id, data, getPath: d => d.path, widthUnits: 'pixels', jointRounded: true, capRounded: true,
@@ -318,15 +328,28 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
       parameters: { depthCompare: 'always' }, // a flat map: painted in layer order, not by depth
       ...props,
     })
-    const grid = rgba(token('--grid'))
+    const grid = rgba(token('--grid')), other = rgba(token('--other')), bg = rgba(token('--bg')), onOther = rgba(token('--on-other'))
     // shortcut: no drop shadow under the colored laps (a translucent wide line darkens wherever it overlaps itself on
     // the GPU); add one as a separate soft-edged layer if it's missed
     return [
       // the ring: the page's ink a little stronger than its --line rules (.3 vs .18)
       line('ground-ring', groundRing(v.race.bounds), { getColor: rgba(token('--line')).with(3, 77), getWidth: 1, capRounded: false }),
       line('gray-band', grayRuns, { getColor: grid, getWidth: 14, pickable: true }),
-      line('gray-line', grayRuns, { getColor: rgba(token('--other')), getWidth: 2.5 }),
       line('lap-border', borderRuns, { getColor: grid, getWidth: 14, pickable: true }),
+      line('gray-line', grayRuns, { getColor: rgba(token('--other')), getWidth: 2.5 }),
+      // reset markers, over the gray lines (which end at the marker's edge, not across the R) but under the colored laps
+      // and the cars: where the car was taken from, a hollow ring with a gray R; where it was put back, the inverse, a
+      // gray disc with a white R
+      new ScatterplotLayer({
+        id: 'reset-dots', data: resetMarks, getPosition: d => d.p, radiusUnits: 'pixels', getRadius: 10, billboard: true,
+        getFillColor: d => (d.landing ? other : bg), stroked: true, getLineColor: other, lineWidthUnits: 'pixels', getLineWidth: 2,
+        parameters: { depthCompare: 'always' }, updateTriggers: { getFillColor: [other, bg] },
+      }),
+      new TextLayer({
+        id: 'reset-r', data: resetMarks, getPosition: d => d.p, getText: () => 'R', characterSet: ['R'], getSize: 13,
+        fontFamily: token('--body'), fontWeight: 700, getColor: d => (d.landing ? onOther : other), parameters: { depthCompare: 'always' },
+        updateTriggers: { getColor: [other, onOther] },
+      }),
       line('lap-casing', lapRuns, { getColor: rgba(token('--bg')), getWidth: d => d.width + 3 }),
       line('lap', lapRuns, { getColor: d => d.colors, getWidth: d => d.width, pickable: true }),
     ]

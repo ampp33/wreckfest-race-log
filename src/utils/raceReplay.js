@@ -42,7 +42,8 @@ export function buildRace(data) {
     racers,
   }
   for (const racer of racers) {
-    racer.dense = spline(racer.rows)
+    racer.joined = racer.rows.slice(0, -1).map((_, i) => joinedStep(racer.rows, i, T))
+    racer.dense = spline(racer.rows, racer.joined)
     racer.laps = lapCrossings(race, racer).map(c => c.lapMs)
   }
   race.bounds = trackBounds(racers)
@@ -68,26 +69,63 @@ function trackBounds(racers) {
 const cr = (a, b, c, d, f) => 0.5 * (2 * b + (c - a) * f + (2 * a - 5 * b + 4 * c - d) * f * f + (3 * b - a - 3 * c + d) * f * f * f)
 export const hasPos = sample => sample && sample.x != null
 
-// the point f (0..1) of the way from sample i to i+1
-function curvePos(rows, i, f) {
+// A reset: the game puts a wrecked or stuck car back on the road, rolling slowly, usually behind where it was going.
+// In the samples it's a step (sample i to i + 1) that covers more ground than the car's speed allows, coming out slow.
+// From real races: normal steps go up to ~13-19 m past what their speeds allow (the readings jitter at speed); long
+// resets go 15-217 m past it; every reset comes out at 6-33 km/h. A short one (the car put back just a few meters
+// away) only shows from a standstill, as a jump of 5+ m more than speeding up evenly covers, and backwards.
+const RESET_MAX_KMH_AFTER = 35
+const LONG_RESET_EXTRA_M = 15            // past the faster of the two speeds, for the whole step
+const STOPPED_KMH = 5, SHORT_RESET_EXTRA_M = 5   // past the average of the two speeds
+function isReset(rows, i, T) {
+  const a = rows[i], b = rows[i + 1], seconds = T[i + 1] - T[i]
+  const speedBefore = (a.speed_kmh ?? 0) / 3.6, speedAfter = (b.speed_kmh ?? 0) / 3.6   // m/s
+  if ((b.speed_kmh ?? 0) > RESET_MAX_KMH_AFTER) return false
+  const movedM = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z)
+  if (movedM - Math.max(speedBefore, speedAfter) * seconds > LONG_RESET_EXTRA_M) return true
+  return (a.speed_kmh ?? 0) <= STOPPED_KMH &&
+    movedM - ((speedBefore + speedAfter) / 2) * seconds > SHORT_RESET_EXTRA_M &&
+    jumpedBackwards(rows, i)
+}
+// Did the step from sample i go against the car's last direction of travel at speed (the latest earlier step at over
+// 20 km/h, within 15 samples)? Unknown counts as no.
+function jumpedBackwards(rows, i) {
+  const a = rows[i], b = rows[i + 1], jumpM = Math.hypot(b.x - a.x, b.z - a.z)
+  for (let j = i - 1; j >= Math.max(0, i - 15); j--) {
+    const p = rows[j], q = rows[j + 1]
+    if (!hasPos(p) || !hasPos(q) || (p.speed_kmh ?? 0) <= 20) continue
+    const travelM = Math.hypot(q.x - p.x, q.z - p.z)
+    if (travelM < 1) continue
+    const cosine = ((b.x - a.x) * (q.x - p.x) + (b.z - a.z) * (q.z - p.z)) / (jumpM * travelM)
+    return cosine < -0.3   // more backwards than sideways
+  }
+  return false
+}
+// Does the car drive from sample i to the next? Not across a gap in the data, nor a reset: there the line breaks and
+// the car jumps.
+const joinedStep = (rows, i, T) => hasPos(rows[i]) && hasPos(rows[i + 1]) && !isReset(rows, i, T)
+
+// the point f (0..1) of the way from sample i to i+1 (a joined step); the curve's outer points only from joined steps
+function curvePos(rows, joined, i, f) {
   const b = rows[i], c = rows[i + 1]
-  const a = hasPos(rows[i - 1]) ? rows[i - 1] : b, d = hasPos(rows[i + 2]) ? rows[i + 2] : c
+  const a = joined[i - 1] ? rows[i - 1] : b, d = joined[i + 1] ? rows[i + 2] : c
   return { x: cr(a.x, b.x, c.x, d.x, f), y: cr(a.y, b.y, c.y, d.y, f), z: cr(a.z, b.z, c.z, d.z, f) }
 }
 
-// dense curve: index k*SUB is sample k; null across gaps
-function spline(rows) {
+// dense curve: index k*SUB is sample k; null between samples that aren't joined (a gap or a reset)
+function spline(rows, joined) {
   const out = new Array((rows.length - 1) * SUB + 1).fill(null)
   rows.forEach((sample, i) => { if (hasPos(sample)) out[i * SUB] = { x: sample.x, y: sample.y, z: sample.z } })
   for (let i = 0; i + 1 < rows.length; i++) {
-    if (!hasPos(rows[i]) || !hasPos(rows[i + 1])) continue
-    for (let s = 1; s < SUB; s++) out[i * SUB + s] = curvePos(rows, i, s / SUB)
+    if (!joined[i]) continue
+    for (let s = 1; s < SUB; s++) out[i * SUB + s] = curvePos(rows, joined, i, s / SUB)
   }
   return out
 }
 
 // A racer at fractional time tt: position on the curve; speed, time into lap and slip linear between samples;
-// gear, lap and position stepped (from the sample at or before tt).
+// gear and lap stepped (from the sample at or before tt, so a lap starts at the line, with its timer); race position
+// stepped from the nearer sample, so a place change shows when it happened rather than up to a sample late.
 export function at(race, racer, tt) {
   const { T } = race
   let i = T.findIndex(x => x > tt)
@@ -100,9 +138,11 @@ export function at(race, racer, tt) {
   const lerp = k => a[k] + (b[k] - a[k]) * f
   // the lap timer resets at the line: past a reset, keep counting from a instead of blending down to b
   const lapTime = b.lap_time_ms >= a.lap_time_ms ? lerp('lap_time_ms') : a.lap_time_ms + (tt - T[i0]) * 1000
-  const pos = hasPos(a) && hasPos(b) && i1 === i0 + 1 ? curvePos(racer.rows, i0, f) : { x: a.x, y: a.y, z: a.z }
+  // across a gap or a reset the car stays put, then jumps at the next sample
+  const pos = i1 === i0 + 1 && racer.joined[i0] ? curvePos(racer.rows, racer.joined, i0, f) : { x: a.x, y: a.y, z: a.z }
   const slip = a.slip && b.slip ? a.slip.map((v, k) => v + (b.slip[k] - v) * f) : a.slip
-  return { ...a, ...pos, speed_kmh: lerp('speed_kmh'), lap_time_ms: lapTime, slip }
+  const position = (f < 0.5 ? a : b).position ?? a.position
+  return { ...a, ...pos, position, speed_kmh: lerp('speed_kmh'), lap_time_ms: lapTime, slip }
 }
 
 // index of the sample nearest time tt
