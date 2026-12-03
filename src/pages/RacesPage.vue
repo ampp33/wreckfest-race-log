@@ -198,7 +198,7 @@
               </div>
 
               <RaceRowActions
-                vertical
+                grid
                 :to="`/race/${race.id}`"
                 :replay-to="race.replay?.status === 'stored' ? `/replay/${race.id}` : null"
                 :show-expand="!!(race.notes || race.server_name || hasLapTimes(race) || hasRoster(race))"

@@ -1,30 +1,21 @@
 <template>
-  <div :class="vertical ? 'flex flex-col items-center shrink-0 -mr-3.5' : 'inline-flex items-center shrink-0'">
-    <button
-      v-if="editable"
-      type="button"
-      class="min-h-[44px] min-w-[36px] flex items-center justify-center text-brand-muted dark:text-brand-muted-dark hover:text-brand-accent dark:hover:text-brand-accent-dark"
-      title="Edit"
-      @click.stop="$emit('edit')"
-    >
-      <span class="w-4 h-4 inline-block" v-html="editIcon"></span>
-    </button>
-    <button
-      v-if="editable"
-      type="button"
-      class="min-h-[44px] min-w-[36px] flex items-center justify-center text-brand-muted dark:text-brand-muted-dark hover:text-brand-accent dark:hover:text-brand-accent-dark"
-      title="Delete"
-      @click.stop="$emit('delete')"
-    >
-      <span class="w-4 h-4 inline-block" v-html="trashIcon"></span>
-    </button>
-    <!-- Extra controls that sit between delete and expand — the mobile cards'
+  <div :class="grid ? 'flex flex-wrap justify-end content-start w-[88px] [&>*]:w-11 shrink-0 -mr-3.5' : 'inline-flex items-center shrink-0'">
+    <!-- Mobile grid: Edit/Delete shown directly instead of behind ⋯. -->
+    <template v-if="grid && editable">
+      <button type="button" :class="btnClass" title="Edit" aria-label="Edit race" @click.stop="$emit('edit')">
+        <span class="w-4 h-4 inline-block" v-html="editIcon"></span>
+      </button>
+      <button type="button" :class="btnClass" title="Delete" aria-label="Delete race" @click.stop="$emit('delete')">
+        <span class="w-4 h-4 inline-block" v-html="trashIcon"></span>
+      </button>
+    </template>
+    <!-- Extra controls that sit before the links — the mobile cards'
          favorite star. -->
     <slot />
     <router-link
       v-if="to"
       :to="to"
-      class="min-h-[44px] min-w-[36px] flex items-center justify-center text-brand-muted dark:text-brand-muted-dark hover:text-brand-accent dark:hover:text-brand-accent-dark"
+      :class="btnClass"
       title="Open race page"
       aria-label="Open race page"
       @click.stop
@@ -34,7 +25,7 @@
     <router-link
       v-if="replayTo"
       :to="replayTo"
-      class="min-h-[44px] min-w-[36px] flex items-center justify-center text-brand-muted dark:text-brand-muted-dark hover:text-brand-accent dark:hover:text-brand-accent-dark"
+      :class="btnClass"
       title="Watch replay"
       aria-label="Watch replay"
       @click.stop
@@ -44,16 +35,50 @@
     <button
       v-if="showExpand"
       type="button"
-      class="min-h-[44px] min-w-[36px] flex items-center justify-center text-brand-muted dark:text-brand-muted-dark hover:text-brand-accent dark:hover:text-brand-accent-dark"
+      :class="btnClass"
       :title="expanded ? 'Collapse' : 'Expand'"
       @click.stop="$emit('toggle-expand')"
     >
       <span class="w-4 h-4 inline-block" v-html="expanded ? collapseIcon : expandIcon"></span>
     </button>
+    <!-- Desktop row: Edit and Delete live behind ⋯ so the column stays narrow. -->
+    <button
+      v-if="!grid && editable"
+      ref="triggerEl"
+      type="button"
+      :class="[btnClass, open ? '!text-brand-accent dark:!text-brand-accent-dark' : '']"
+      title="More actions"
+      aria-label="More actions"
+      aria-haspopup="menu"
+      :aria-expanded="open"
+      @click.stop="toggleOpen"
+    >
+      <span class="w-4 h-4 inline-block" v-html="moreIcon"></span>
+    </button>
+
+    <Teleport to="body">
+      <div
+        v-if="open"
+        ref="panelEl"
+        role="menu"
+        class="fixed z-30 w-44 py-1 bg-brand-bg dark:bg-brand-bg-dark border border-brand-border dark:border-brand-border-dark shadow-lg"
+        :style="panelStyle"
+        @click.stop
+      >
+        <button type="button" role="menuitem" :class="itemClass" @click="pick('edit')">
+          <span class="w-4 h-4 inline-block text-brand-muted dark:text-brand-muted-dark" v-html="editIcon"></span>Edit race
+        </button>
+        <button type="button" role="menuitem" :class="[itemClass, '!text-brand-accent dark:!text-brand-accent-dark']" @click="pick('delete')">
+          <span class="w-4 h-4 inline-block" v-html="trashIcon"></span>Delete race…
+        </button>
+      </div>
+    </Teleport>
   </div>
 </template>
 
-<script>
+<script setup>
+import { ref, nextTick } from 'vue'
+import { useEventListener } from '../composables/useEventListener.js'
 import editIcon from '../assets/icons/edit.svg?raw'
 import trashIcon from '../assets/icons/trash.svg?raw'
 import expandIcon from '../assets/icons/expand.svg?raw'
@@ -61,25 +86,68 @@ import collapseIcon from '../assets/icons/collapse.svg?raw'
 import openIcon from '../assets/icons/open.svg?raw'
 import cameraIcon from '../assets/icons/camera.svg?raw'
 
-export default {
-  name: 'RaceRowActions',
-  props: {
-    showExpand: { type: Boolean, default: false },
-    expanded: { type: Boolean, default: false },
-    // Stacks the buttons in a column instead of a row — used on mobile
-    // cards, where the actions sit beside the card's content rather than
-    // in its header row.
-    vertical: { type: Boolean, default: false },
-    // false on someone else's race: only the expand toggle is shown.
-    editable: { type: Boolean, default: true },
-    // The race's own page, e.g. /race/<raceId>; no link when unset.
-    to: { type: String, default: null },
-    // The race's replay page, e.g. /replay/<raceId>; no link when unset.
-    replayTo: { type: String, default: null }
-  },
-  emits: ['toggle-expand', 'edit', 'delete'],
-  data() {
-    return { editIcon, trashIcon, expandIcon, collapseIcon, openIcon, cameraIcon }
+defineProps({
+  showExpand: { type: Boolean, default: false },
+  expanded: { type: Boolean, default: false },
+  // Mobile cards: every button shown, in a two-column grid beside the
+  // card's content, instead of the desktop row with its ⋯ menu.
+  grid: { type: Boolean, default: false },
+  // false on someone else's race: no Edit/Delete (and so no ⋯ menu).
+  editable: { type: Boolean, default: true },
+  // The race's own page, e.g. /race/<raceId>; no link when unset.
+  to: { type: String, default: null },
+  // The race's replay page, e.g. /replay/<raceId>; no link when unset.
+  replayTo: { type: String, default: null }
+})
+const emit = defineEmits(['toggle-expand', 'edit', 'delete'])
+
+const btnClass = 'min-h-[44px] min-w-[36px] flex items-center justify-center text-brand-muted dark:text-brand-muted-dark hover:text-brand-accent dark:hover:text-brand-accent-dark'
+const itemClass = 'w-full min-h-[44px] px-3 flex items-center gap-3 text-left text-[14px] text-brand-text dark:text-brand-text-dark hover:bg-brand-surface dark:hover:bg-brand-surface-dark'
+const moreIcon = '<svg viewBox="0 0 20 20" fill="currentColor" width="100%" height="100%" aria-hidden="true"><circle cx="4" cy="10" r="1.7"/><circle cx="10" cy="10" r="1.7"/><circle cx="16" cy="10" r="1.7"/></svg>'
+
+const open = ref(false)
+const triggerEl = ref(null)
+const panelEl = ref(null)
+const panelStyle = ref({})
+
+// Right-aligned under the trigger; flips above it when there's no room below.
+function position() {
+  if (!triggerEl.value || !panelEl.value) return
+  const rect = triggerEl.value.getBoundingClientRect()
+  const { offsetWidth: w, offsetHeight: h } = panelEl.value
+  const below = rect.bottom + 4 + h <= window.innerHeight
+  panelStyle.value = {
+    top: `${below ? rect.bottom + 4 : Math.max(8, rect.top - h - 4)}px`,
+    left: `${Math.max(8, Math.min(rect.right - w, window.innerWidth - w - 8))}px`
   }
 }
+
+function toggleOpen() {
+  open.value = !open.value
+  if (open.value) nextTick(position)
+}
+
+function pick(action) {
+  open.value = false
+  emit(action)
+}
+
+function onDocPointerDown(e) {
+  if (!open.value) return
+  if (triggerEl.value?.contains(e.target) || panelEl.value?.contains(e.target)) return
+  open.value = false
+}
+
+function onKeydown(e) {
+  if (open.value && e.key === 'Escape') open.value = false
+}
+
+function onReposition() {
+  if (open.value) position()
+}
+
+useEventListener(document, 'mousedown', onDocPointerDown)
+useEventListener(document, 'keydown', onKeydown)
+useEventListener(window, 'scroll', onReposition, true)
+useEventListener(window, 'resize', onReposition)
 </script>

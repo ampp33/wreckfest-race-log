@@ -87,7 +87,7 @@ from the race, not the file. A racer with no data in a sample has `null` at that
 | `slip` | Per wheel FL, FR, RL, RR: absolute slip in whole percent (0 gripping, 100 sliding). |
 | `hp` | Health left, whole percent (100 undamaged, 0 wrecked). `null` when unknown. |
 | `dmg` | Damage per damage sector, whole percent: 0 intact, 100 is where the game counts the sector destroyed, and damage keeps adding up past it (values over 100 are normal), in the game's sector order: front left, front right, rear left, rear right, side left, side right, engine, then sectors the game doesn't name (usually 11 in all). `null` when unknown. |
-| `laps_ms` | Completed lap times in order, from line crossings seen while recording. |
+| `laps_ms` | Completed lap times in order, the final lap included: the racer's lap times from the race result when the plugin could resolve them all, otherwise the line crossings seen while recording (which miss the final lap, as the game doesn't report a lap time for it). |
 
 Change the layout → bump `version`, and teach the site's reader (`fromStored` in
 `src/utils/raceReplay.js`) the new version before plugins send it.

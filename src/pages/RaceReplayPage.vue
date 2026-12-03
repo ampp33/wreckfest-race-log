@@ -265,7 +265,6 @@
           </tbody>
         </table>
       </div>
-      <p v-if="race" id="lapnote" class="note" style="margin-top:8px;max-width:340px">Completed laps only: the game stops every lap timer when the last human finishes, so the final lap isn't here.</p>
     </section>
 
     <!-- full-screen map (compact): just play/pause and the way back to the controls -->
