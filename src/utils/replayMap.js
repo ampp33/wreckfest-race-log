@@ -179,17 +179,22 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
   const BADGE_R = 12
   let lastTap = null, tapTimer = null
 
-  // the moment under a picked line: the nearest point of its run on screen (SUB points a second)
+  // The moment under a picked line: the closest spot on its run on screen, between points, not just at them. The run
+  // has SUB points a second, so a spot `along` (0..1) of the way through segment k is (start + k + along) / SUB samples in.
   function hitOf(info) {
     const run = info.object
     if (!run?.path || !lastV) return null
-    let best = 0, bestD = Infinity
-    run.path.forEach((p, k) => {
-      const [x, y] = info.viewport.project(p), d = (x - info.x) ** 2 + (y - info.y) ** 2
-      if (d < bestD) { bestD = d; best = k }
-    })
-    const T = lastV.race.T, j = run.start + best, i = Math.floor(j / SUB), f = (j % SUB) / SUB
-    return { ri: run.ri, tt: T[i] + f * ((T[i + 1] ?? T[i]) - T[i]) }
+    const screen = run.path.map(p => info.viewport.project(p))
+    let bestSegment = 0, bestAlong = 0, bestDistance = Infinity
+    for (let k = 0; k + 1 < screen.length; k++) {
+      const [ax, ay] = screen[k], [bx, by] = screen[k + 1]
+      const dx = bx - ax, dy = by - ay, lengthSquared = dx * dx + dy * dy
+      const along = lengthSquared ? clamp(((info.x - ax) * dx + (info.y - ay) * dy) / lengthSquared, 0, 1) : 0
+      const distance = (ax + along * dx - info.x) ** 2 + (ay + along * dy - info.y) ** 2
+      if (distance < bestDistance) { bestDistance = distance; bestSegment = k; bestAlong = along }
+    }
+    const T = lastV.race.T, samples = (run.start + bestSegment + bestAlong) / SUB, i = Math.floor(samples)
+    return { ri: run.ri, tt: T[i] + (samples - i) * ((T[i + 1] ?? T[i]) - T[i]) }
   }
 
   const deck = new Deck({
@@ -282,10 +287,14 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
   }
 
   function layers(v) {
-    const racers = v.race.racers, shown = r => !v.hiddenLines.has(r.slot)
+    const racers = v.race.racers
+    // a racer's lines show unless hidden by the viewer, or the racer has quit by the replay time
+    const quitBy = r => r.quitAt != null && v.t >= r.quitAt
+    const shown = r => !v.hiddenLines.has(r.slot) && !quitBy(r)
     const ci = racers.findIndex(r => r.slot === v.compare), fi = racers.findIndex(r => r.slot === v.focus)
     // gray paths: rebuilt (and re-sent to the GPU) only when what's shown changes, not every frame
-    const gk = [v.race.end, v.elevation, v.focus, v.compare, v.inactivePaths, v.allLaps, v.highlightAll, [...v.hiddenLines]].join('|')
+    const gk = [v.race.end, v.elevation, v.focus, v.compare, v.inactivePaths, v.allLaps, v.highlightAll, [...v.hiddenLines],
+                racers.filter(quitBy).map(r => r.slot)].join('|')
     if (gk !== grayKey) {
       grayKey = gk
       grayRuns = racers.flatMap((r, ri) => (shown(r) && wholePath(v, r) ? runsOf(r, ri) : []))
@@ -318,9 +327,10 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
         return r.joined.flatMap((joined, i) => {
           const from = r.rows[i], to = r.rows[i + 1]
           if (joined || !hasPos(from) || !hasPos(to) || !(onLine(i * SUB) || onLine((i + 1) * SUB))) return []   // driven, a gap, or off the line
-          return [{ p: pos(from.x, from.y, from.z), landing: false }, { p: pos(to.x, to.y, to.z), landing: true }]
+          return [{ ri, p: pos(from.x, from.y, from.z), landing: false }, { ri, p: pos(to.x, to.y, to.z), landing: true }]
         })
-      })    }
+      })
+    }
 
     const line = (id, data, props) => new PathLayer({
       id, data, getPath: d => d.path, widthUnits: 'pixels', jointRounded: true, capRounded: true,
@@ -329,6 +339,23 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
       ...props,
     })
     const grid = rgba(token('--grid')), other = rgba(token('--other')), bg = rgba(token('--bg')), onOther = rgba(token('--on-other'))
+    // Reset markers, each racer's on top of their own line (which ends at the marker's edge, not across the R) and
+    // under every line drawn after it: where the car was taken from, a hollow ring with a gray R; where it was put back,
+    // the inverse, a gray disc with a white R.
+    const markers = (id, data) => [
+      new ScatterplotLayer({
+        id: `${id}-dots`, data, getPosition: d => d.p, radiusUnits: 'pixels', getRadius: 10, billboard: true,
+        getFillColor: d => (d.landing ? other : bg), stroked: true, getLineColor: other, lineWidthUnits: 'pixels', getLineWidth: 2,
+        parameters: { depthCompare: 'always' }, updateTriggers: { getFillColor: [other, bg] },
+      }),
+      new TextLayer({
+        id: `${id}-r`, data, getPosition: d => d.p, getText: () => 'R', characterSet: ['R'], getSize: 13,
+        fontFamily: token('--body'), fontWeight: 700, getColor: d => (d.landing ? onOther : other), parameters: { depthCompare: 'always' },
+        updateTriggers: { getColor: [other, onOther] },
+      }),
+    ]
+    const marksOf = ri => resetMarks.filter(m => m.ri === ri)
+    const lapRunsOf = ri => lapRuns.filter(run => run.ri === ri)
     // shortcut: no drop shadow under the colored laps (a translucent wide line darkens wherever it overlaps itself on
     // the GPU); add one as a separate soft-edged layer if it's missed
     return [
@@ -337,21 +364,13 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
       line('gray-band', grayRuns, { getColor: grid, getWidth: 14, pickable: true }),
       line('lap-border', borderRuns, { getColor: grid, getWidth: 14, pickable: true }),
       line('gray-line', grayRuns, { getColor: rgba(token('--other')), getWidth: 2.5 }),
-      // reset markers, over the gray lines (which end at the marker's edge, not across the R) but under the colored laps
-      // and the cars: where the car was taken from, a hollow ring with a gray R; where it was put back, the inverse, a
-      // gray disc with a white R
-      new ScatterplotLayer({
-        id: 'reset-dots', data: resetMarks, getPosition: d => d.p, radiusUnits: 'pixels', getRadius: 10, billboard: true,
-        getFillColor: d => (d.landing ? other : bg), stroked: true, getLineColor: other, lineWidthUnits: 'pixels', getLineWidth: 2,
-        parameters: { depthCompare: 'always' }, updateTriggers: { getFillColor: [other, bg] },
-      }),
-      new TextLayer({
-        id: 'reset-r', data: resetMarks, getPosition: d => d.p, getText: () => 'R', characterSet: ['R'], getSize: 13,
-        fontFamily: token('--body'), fontWeight: 700, getColor: d => (d.landing ? onOther : other), parameters: { depthCompare: 'always' },
-        updateTriggers: { getColor: [other, onOther] },
-      }),
-      line('lap-casing', lapRuns, { getColor: rgba(token('--bg')), getWidth: d => d.width + 3 }),
-      line('lap', lapRuns, { getColor: d => d.colors, getWidth: d => d.width, pickable: true }),
+      ...markers('reset-others', resetMarks.filter(m => m.ri !== ci && m.ri !== fi)),
+      // both casings first, so the compare lap (wider) still rims the focus lap where they overlap
+      line('lap-casing', lapRuns, { getColor: bg, getWidth: d => d.width + 3 }),
+      line('lap-compare', lapRunsOf(ci), { getColor: d => d.colors, getWidth: d => d.width, pickable: true }),
+      ...markers('reset-compare', marksOf(ci)),
+      line('lap-focus', lapRunsOf(fi), { getColor: d => d.colors, getWidth: d => d.width, pickable: true }),
+      ...markers('reset-focus', marksOf(fi)),
     ]
   }
 

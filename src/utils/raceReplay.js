@@ -27,7 +27,7 @@ export function buildRace(data) {
   // one time series per racer, indexed by sample
   const seen = new Map()
   data.samples.forEach((frame, i) => frame.racers.forEach(sample => {
-    if (!seen.has(sample.slot)) seen.set(sample.slot, { slot: sample.slot, name: sample.name, car: sample.car, ai: !!sample.ai, rows: new Array(T.length).fill(null) })
+    if (!seen.has(sample.slot)) seen.set(sample.slot, { slot: sample.slot, name: sample.name, car: sample.car, ai: !!sample.ai, quit: !!sample.quit, rows: new Array(T.length).fill(null) })
     const racer = seen.get(sample.slot)
     racer.rows[i] = sample
     racer.car = racer.car || sample.car
@@ -43,6 +43,10 @@ export function buildRace(data) {
   }
   for (const racer of racers) {
     racer.joined = racer.rows.slice(0, -1).map((_, i) => joinedStep(racer.rows, i, T))
+    // a racer who quit (the results roster says so): gone from the race at the first sample after their last one with
+    // a position -- when at() stops placing their car, so the map drops their lines with their dot
+    const lastSeen = racer.rows.findLastIndex(hasPos)
+    racer.quitAt = racer.quit ? T[lastSeen + 1] ?? T[lastSeen] ?? 0 : null
     racer.dense = spline(racer.rows, racer.joined)
     racer.laps = lapCrossings(race, racer).map(c => c.lapMs)
   }
@@ -72,18 +76,21 @@ export const hasPos = sample => sample && sample.x != null
 // A reset: the game puts a wrecked or stuck car back on the road, rolling slowly, usually behind where it was going.
 // In the samples it's a step (sample i to i + 1) that covers more ground than the car's speed allows, coming out slow.
 // From real races: normal steps go up to ~13-19 m past what their speeds allow (the readings jitter at speed); long
-// resets go 15-217 m past it; every reset comes out at 6-33 km/h. A short one (the car put back just a few meters
-// away) only shows from a standstill, as a jump of 5+ m more than speeding up evenly covers, and backwards.
+// resets go 15-217 m past it; every reset comes out at 6-33 km/h, and nearly all in 1st gear. A short one (the car put
+// back just a few meters away) shows as a jump of 5+ m more than its average speed covers, backwards, without being in
+// reverse: a car rolling forward can't go meters backwards by itself.
 const RESET_MAX_KMH_AFTER = 35
-const LONG_RESET_EXTRA_M = 15            // past the faster of the two speeds, for the whole step
-const STOPPED_KMH = 5, SHORT_RESET_EXTRA_M = 5   // past the average of the two speeds
+const LONG_RESET_EXTRA_M = 15    // past the faster of the two speeds, for the whole step
+const SHORT_RESET_EXTRA_M = 5    // past the average of the two speeds
+const REVERSE_GEAR = -1
 function isReset(rows, i, T) {
   const a = rows[i], b = rows[i + 1], seconds = T[i + 1] - T[i]
   const speedBefore = (a.speed_kmh ?? 0) / 3.6, speedAfter = (b.speed_kmh ?? 0) / 3.6   // m/s
   if ((b.speed_kmh ?? 0) > RESET_MAX_KMH_AFTER) return false
   const movedM = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z)
   if (movedM - Math.max(speedBefore, speedAfter) * seconds > LONG_RESET_EXTRA_M) return true
-  return (a.speed_kmh ?? 0) <= STOPPED_KMH &&
+  const inReverse = a.gear === REVERSE_GEAR || b.gear === REVERSE_GEAR
+  return !inReverse &&
     movedM - ((speedBefore + speedAfter) / 2) * seconds > SHORT_RESET_EXTRA_M &&
     jumpedBackwards(rows, i)
 }
@@ -194,7 +201,7 @@ export function fromStored(file, raceRow) {
       if (racer.x[k] == null) return []
       const done = ends.filter(e => e <= clock).length
       return [{
-        slot, name: entry.name ?? `Racer ${slot + 1}`, car: entry.car ?? '', ai: !!entry.ai, lap: done + 1, position: racer.pos[k],
+        slot, name: entry.name ?? `Racer ${slot + 1}`, car: entry.car ?? '', ai: !!entry.ai, quit: !!entry.quit, lap: done + 1, position: racer.pos[k],
         lap_time_ms: clock - (ends[done - 1] ?? 0), last_lap_ms: racer.laps_ms[done - 1] ?? 0,
         x: racer.x[k] / 10, y: racer.y[k] / 10, z: racer.z[k] / 10, speed_kmh: racer.kmh[k], gear: racer.gear[k], slip: racer.slip[k]?.map(v => v / 100),
         health: racer.hp?.[k] ?? null, damage: racer.dmg?.[k]?.map(v => v / 100) ?? null,
