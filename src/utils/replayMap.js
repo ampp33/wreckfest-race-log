@@ -13,7 +13,7 @@
 // Camera: deck.gl's orbit controller (drag rotates, shift- or right-drag pans, wheel / pinch zooms, two fingers pan);
 // Up / Down tilt and + / - zoom when the map has focus (Left / Right are the page's 5 s skip).
 // Colors come from the canvas's CSS custom properties (--s1, --ramp-lo, ...), so the page's tokens rule.
-import { Deck, OrbitView } from '@deck.gl/core'
+import { Deck, OrbitView, OrbitViewport } from '@deck.gl/core'
 import { PathLayer } from '@deck.gl/layers'
 import { SUB, at, hasPos, maxSlip, gearTxt, clamp, lapCrossings } from './raceReplay.js'
 import flagSvg from '../assets/icons/flag.svg?raw'
@@ -70,6 +70,44 @@ function rgba(css) {
   return [r, g, b, Math.round(a * 255)]
 }
 const mixRgba = (a, b, f) => a.map((c, i) => Math.round(c + (b[i] - c) * f))
+
+// deck.gl's orbit viewport pans (and zooms toward the pointer) about the canvas's middle, but our view's center is
+// shifted by its padding (it centers the track between the page's bars): every pan started with a jump, and every
+// wheel step drifted the view, which a stream of small steps (a Mac wheel) ran off the map. The same math
+// (OrbitViewport.panByPosition), about the real center.
+// Where a perspective matrix (a column-major 4×4 array) keeps its depth mapping: row 3, columns 3 and 4.
+const DEPTH_SCALE = 10    // (far + near) / (near - far)
+const DEPTH_OFFSET = 14   // 2·far·near / (near - far)
+
+export class PaddedOrbitViewport extends OrbitViewport {
+  // Move the camera so `grabbedPoint` (a world position) ends up under `pointer` (screen pixels).
+  panByPosition(grabbedPoint, pointer) {
+    const [grabbedX, grabbedY, grabbedDepth] = this.project(grabbedPoint)
+    const [centerX, centerY, centerDepth] = this.projectedCenter   // the view's real center, padding included
+    // Moving the camera shifts nearer things more pixels than farther ones, so a shift measured at the grabbed
+    // point's distance is scaled to the center's.
+    const scale = this.distanceFromCamera(grabbedDepth) / this.distanceFromCamera(centerDepth)
+    const newCenter = [
+      centerX + (grabbedX - pointer[0]) * scale,
+      centerY + (grabbedY - pointer[1]) * scale,
+      centerDepth,
+    ]
+    return { target: this.unproject(newCenter) }
+  }
+
+  // A projected depth (-1 at the near clip plane, 1 at the far one, not linear in between) as a distance from the
+  // camera. The planes' distances come back out of the perspective matrix (as deck.gl's own getProjectionParameters
+  // does): it stores (far + near) / (near - far) and 2·far·near / (near - far), which solve for near and far.
+  distanceFromCamera(projectedDepth) {
+    const m = this.projectionMatrix
+    const depthScale = m[DEPTH_SCALE], depthOffset = m[DEPTH_OFFSET]
+    const near = depthOffset / (depthScale - 1), far = depthOffset / (depthScale + 1)
+    return (near * far) / (far - projectedDepth * (far - near))
+  }
+}
+class PaddedOrbitView extends OrbitView {
+  getViewportType() { return PaddedOrbitViewport }
+}
 
 export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
   // the 2D layer over the map, for the cars, labels, start/finish strip, badges and rings
@@ -128,7 +166,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
     const key = `${top}|${bottom}`
     if (key === paddingKey) return
     paddingKey = key
-    deck.setProps({ views: new OrbitView({ orbitAxis: 'Y', fovy: 35, padding: { top, bottom } }) })
+    deck.setProps({ views: new PaddedOrbitView({ orbitAxis: 'Y', fovy: 35, padding: { top, bottom } }) })
   }
   function setView(vs) {
     viewState = aim(vs)
@@ -156,7 +194,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
 
   const deck = new Deck({
     canvas,
-    views: new OrbitView({ orbitAxis: 'Y', fovy: 35 }),
+    views: new PaddedOrbitView({ orbitAxis: 'Y', fovy: 35 }),
     controller: { doubleClickZoom: false, inertia: false, keyboard: false },
     pickingRadius: 8,
     getCursor: ({ isDragging }) => (isDragging ? 'grabbing' : 'grab'),
