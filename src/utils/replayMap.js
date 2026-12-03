@@ -7,7 +7,7 @@
 //              Because draw() reads it, wrapping draw() in a Vue watchEffect redraws whenever any of it changes.
 //   onHover(hit, x, y) -> called with { ri, tt } (racer index, exact time) under the mouse, or null.
 //   onTap(hit, x, y) -> a touch tap (once it can't be the first half of a double-tap): the line moment under it, or null.
-//   onDoubleTap(zone) -> a touch double-tap: 'left' or 'right' third of the map, or 'middle'.
+//   onDoubleTap(zone) -> a touch double-tap: on the map's 'left' or 'right' sixth (the skip zones), or else 'middle'.
 // Colors come from the canvas's CSS custom properties (--s1, --ramp-lo, ...), so the page's tokens rule.
 import { SUB, at, hasPos, maxSlip, gearTxt, clamp, lapCrossings } from './raceReplay.js'
 import flagSvg from '../assets/icons/flag.svg?raw'
@@ -400,7 +400,7 @@ export function createReplayMap(canvas, { view, onHover, onDoubleTap, onTap }) {
   // ---------------------------------------------------------------- camera input
   // Mouse: drag rotates (shift- or right-drag pans), the wheel zooms, hovering a line shows that moment.
   // Touch: one finger rotates; two fingers pan (their midpoint) and pinch-zoom (their spread) at once. A tap shows the
-  // moment under it (onTap, once it can't be the first half of a double-tap); a double-tap is onDoubleTap(third).
+  // moment under it (onTap, once it can't be the first half of a double-tap); a double-tap is onDoubleTap(zone).
   const local = e => { const b = canvas.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top } }
   // drag right turns the track right; chase owns the heading, follow/chase own the center
   function rotateFrom(start, dx, dy) {
@@ -455,6 +455,7 @@ export function createReplayMap(canvas, { view, onHover, onDoubleTap, onTap }) {
   let lastTap = null          // { x, y, t }, for double-taps
   let tapTimer = null
   const TAP_MOVE = 10, TAP_MS = 300, DOUBLE_MS = 320, DOUBLE_MOVE = 40, TAP_RADIUS = 24   // a finger gets a bigger pick radius
+  const SKIP_ZONE = 1 / 6   // each side's double-tap skip zone, as a fraction of the map's width (the page's flash matches)
   const pair = () => { const [a, b] = [...fingers.values()]; return { mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, spread: Math.hypot(a.x - b.x, a.y - b.y) } }
   const startOne = (p, tap) => { one = { x: p.x, y: p.y, t: performance.now(), yaw: cam.yaw, pitch: cam.pitch, tap } }
   function touchDown(e) {
@@ -493,8 +494,8 @@ export function createReplayMap(canvas, { view, onHover, onDoubleTap, onTap }) {
     if (lastTap && t - lastTap.t < DOUBLE_MS && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < DOUBLE_MOVE) {
       lastTap = null
       onHover(null)
-      const third = p.x / canvas.clientWidth
-      onDoubleTap(third < 1 / 3 ? 'left' : third > 2 / 3 ? 'right' : 'middle')
+      const f = p.x / canvas.clientWidth   // the skip zones are the outer SKIP_ZONE of each side; the rest plays / pauses
+      onDoubleTap(f < SKIP_ZONE ? 'left' : f > 1 - SKIP_ZONE ? 'right' : 'middle')
       return
     }
     lastTap = { x: p.x, y: p.y, t }

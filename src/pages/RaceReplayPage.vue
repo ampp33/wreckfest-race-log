@@ -1226,12 +1226,12 @@ tr.compare + tr.setup td:first-child { box-shadow: inset 3px 0 0 var(--s2); }
 .immctl .exitfab { width: 40px; height: 40px; background: rgba(var(--glass-rgb), .9); }
 
 /* the double-tap flash: a shaded arc over the tapped side with the direction and seconds, or a play / pause badge mid-map */
-.tapfx { position: absolute; top: var(--barH); bottom: var(--botH); width: 34%; z-index: 1; pointer-events: none;
+.tapfx { position: absolute; top: var(--barH); bottom: var(--botH); width: calc(100% / 6); z-index: 1; pointer-events: none;   /* = the map's skip zone (SKIP_ZONE) */
   display: grid; place-items: center; background: rgba(var(--ink-rgb), .12); animation: tapfx .75s ease-out forwards; }
 .replay.immersive .tapfx { top: 0; bottom: 0; }
 .tapfx.left { left: 0; border-radius: 0 50% 50% 0 / 0 50% 50% 0; }
 .tapfx.right { right: 0; border-radius: 50% 0 0 50% / 50% 0 0 50%; }
-.tapfx.middle { left: 33%; background: none; }
+.tapfx.middle { left: 33%; width: 34%; background: none; }   /* just centers the play / pause badge */
 .tapfx-skip { display: grid; justify-items: center; gap: 2px; color: var(--fg); font: 700 15px/1 var(--body); font-variant-numeric: tabular-nums;
   text-shadow: 0 0 8px rgba(var(--glass-rgb), .9); }
 .tapfx .chev { font-size: 34px; line-height: .8; animation: tapfx-chev .75s ease-out; }
