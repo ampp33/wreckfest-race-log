@@ -1254,7 +1254,7 @@ tr.compare + tr.setup td:first-child { box-shadow: inset 3px 0 0 var(--s2); }
 /* panels: drawers beside the rail, one at a time, between the header and the playback bar, leaving most of the map in
    view on the left; the rail icon again, a drag of the title bar to the right, or × closes one */
 .replay.compact .float { left: auto; right: calc(var(--railW) + env(safe-area-inset-right, 0px)); top: var(--barH); bottom: calc(var(--botH) + max(8px, env(safe-area-inset-bottom, 0px)) + 6px);
-  max-height: none; z-index: 4; border-width: 0 0 0 1px; padding-left: 22px; padding-right: 14px;
+  max-height: none; z-index: 4; border-width: 0 0 0 1px; padding-left: 14px; padding-right: 14px;
   background: rgba(var(--glass-rgb), .97); box-shadow: -12px 0 30px rgba(0, 0, 0, .2); }
 .replay.compact :is(#pTiming, #pOptions, #pLaps, #pHelp) { width: min(420px, 50%); max-width: none; }   /* (each panel sets its own width) */
 .replay.compact .float.off { transform: translateX(105%); }
@@ -1264,6 +1264,7 @@ tr.compare + tr.setup td:first-child { box-shadow: inset 3px 0 0 var(--s2); }
 .replay.compact .float table { font-size: 13px; }
 .replay.compact .float th { font-size: 10px; padding: 4px; }
 .replay.compact .float td { padding: 3px 4px; }
+.replay.compact .float :is(th, td):first-child { padding-left: 8px; }   /* clear of the focus / compare row's 3px stripe */
 .replay.compact #timing .g { padding-left: 10px; }
 .replay.compact #timing .ge { padding-right: 10px; }
 .replay.compact .hicon { width: 18px; height: 18px; }
@@ -1272,8 +1273,14 @@ tr.compare + tr.setup td:first-child { box-shadow: inset 3px 0 0 var(--s2); }
 .replay.compact .car { font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
 .replay.compact .tog, .replay.compact .hbtn { width: 28px; height: 28px; }
 /* Focus and Compare: one short row, each label beside its dropdown */
+/* phone: the Roster and Final results tables sit inside the same 14px inset as Help, not edge to edge as on desktop */
+.replay.compact #pTiming { padding: 12px 14px; }
+.replay.compact #pTiming :is(.ph, .fitnote) { padding-left: 0; padding-right: 0; }
+.replay.compact .lapscroll { margin: 0; }
 .replay.compact #pTiming .pickers { padding: 0 0 8px; gap: 8px; }
-.replay.compact #pTiming .pickers .field { flex-direction: row; align-items: center; gap: 6px; }
+/* stacked, the labels in one column so both dropdowns start at the same x */
+.replay.compact #pTiming .pickers { grid-template-columns: auto minmax(0, 1fr); }
+.replay.compact #pTiming .pickers .field { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; gap: 6px; }
 .replay.compact #pTiming .pickers .field > span { flex: none; font-size: 10px; }
 .replay.compact .float select { min-height: 32px; font-size: 13px; padding: 0 6px; flex: 1; }
 /* View options and Final results: tighter gaps and type */
@@ -1282,8 +1289,6 @@ tr.compare + tr.setup td:first-child { box-shadow: inset 3px 0 0 var(--s2); }
 .replay.compact .float .field { gap: 4px; }
 .replay.compact .float .ov { font-size: 10.5px; }
 .replay.compact #pOptions .stack button:not(.info) { min-height: 32px; font-size: 11px; }   /* the option buttons, not the title bar's × */
-.replay.compact .float::before { content: ""; position: absolute; left: 7px; top: 50%; width: 4px; height: 40px; border-radius: 2px;
-  background: rgba(var(--ink-rgb), .25); transform: translateY(-50%); }   /* the drawer's grab handle */
 
 /* full-screen map: the bars and drawers slide away; a play button and the way back stay */
 .replay.immersive #bar { transform: translateY(-100%); }

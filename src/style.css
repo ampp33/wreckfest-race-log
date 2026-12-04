@@ -59,6 +59,9 @@ body,
  * the whole layout sideways by the scrollbar's width. */
 html {
   scrollbar-gutter: stable;
+  /* iOS Safari enlarges small text in landscape ("text autosizing"), which blew up the replay's drawers */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 body {
