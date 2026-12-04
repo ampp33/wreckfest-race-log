@@ -27,7 +27,7 @@
       </dl>
     </div>
 
-    <header id="bar" ref="bar" class="glass" :class="{ menuopen: menuOpen }">
+    <header id="bar" ref="bar" class="glass">
       <button id="racelink" type="button" title="Back" aria-label="Back" @click="goBack">
         <svg width="14" height="24" viewBox="0 0 14 24" aria-hidden="true"><path d="M11 3L3 12l8 9" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
       </button>
@@ -39,9 +39,7 @@
           <span id="loadmsg" :class="{ err: loadError }">{{ loadError || loadMsg }}</span>
         </span>
       </div>
-      <!-- compact: the panel switches live in a menu, and the bars can be hidden for a full-screen map -->
-      <button v-if="compact" id="panelsbtn" class="cbtn" type="button" :aria-expanded="menuOpen" aria-controls="panelmenu"
-              @click="menuOpen = !menuOpen">Panels</button>
+      <!-- compact: the panel switches live in the icon rail (below), and the bars can be hidden for a full-screen map -->
       <button v-if="compact" id="immbtn" class="cbtn" type="button" aria-label="Full-screen map" title="Full-screen map" @click="immersive = true">
         <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
       </button>
@@ -59,11 +57,18 @@
       </div>
     </header>
 
-    <section id="pTiming" ref="timingEl" class="glass float" :class="{ off: !vis.timing, dragging: dragging === 'timing' }"
-             :style="panelStyle('timing')" aria-label="Live timing">
+    <!-- compact (phones): an icon per panel down the right edge; each opens its panel as a drawer beside the rail -->
+    <nav v-if="compact" id="rail" class="glass" aria-label="Panels">
+      <button v-for="p in SHOW" :key="p.key" type="button" class="railbtn" :class="{ on: vis[p.key] }" :aria-pressed="vis[p.key]"
+              :aria-label="p.label" :title="p.label" @click="vis[p.key] = !vis[p.key]"><RailIcon :k="p.key" /></button>
+    </nav>
+
+    <section id="pTiming" ref="timingEl" class="glass float" :class="{ off: !vis.timing, dragging: dragging === 'timing', folded: folded.has('timing') }"
+             :style="panelStyle('timing')" aria-label="Roster">
       <div class="ph" title="Drag to move · double-click to put back" @pointerdown="startDrag('timing', $event)" @dblclick="unpin('timing', $event)">
-        <span class="grip"><GripIcon /><span class="ov">Live timing</span></span>
-        <button aria-label="Hide timing" @click="vis.timing = false">×</button>
+        <span class="grip"><GripIcon /><span class="ov">Roster</span></span>
+        <FoldButton k="timing" name="roster" />
+        <button aria-label="Hide roster" @click="vis.timing = false">×</button>
       </div>
       <div class="pickers grid2">
         <label class="field"><span class="ov"><span class="key" style="background:var(--s1)"></span>Focus<InfoTip :text="HELP.focus" /></span>
@@ -154,11 +159,12 @@
       <p class="note fitnote">Click a driver to follow them. The map buttons show their dot, their line and their name tag on the map.</p>
     </section>
 
-    <section id="pOptions" ref="optionsEl" class="glass float" :class="{ off: !vis.options, dragging: dragging === 'options' }"
-             :style="panelStyle('options')" aria-label="Map options">
+    <section id="pOptions" ref="optionsEl" class="glass float" :class="{ off: !vis.options, dragging: dragging === 'options', folded: folded.has('options') }"
+             :style="panelStyle('options')" aria-label="View options">
       <div class="ph" title="Drag to move · double-click to put back" @pointerdown="startDrag('options', $event)" @dblclick="unpin('options', $event)">
-        <span class="grip"><GripIcon /><span class="ov">Map options</span></span>
-        <button aria-label="Hide options" @click="vis.options = false">×</button>
+        <span class="grip"><GripIcon /><span class="ov">View options</span></span>
+        <FoldButton k="options" name="view options" />
+        <button aria-label="Hide view options" @click="vis.options = false">×</button>
       </div>
       <div class="stack">
         <div class="legend">
@@ -218,10 +224,11 @@
       </div>
     </section>
 
-    <section id="pHelp" ref="helpEl" class="glass float" :class="{ off: !vis.help, dragging: dragging === 'help' }"
+    <section id="pHelp" ref="helpEl" class="glass float" :class="{ off: !vis.help, dragging: dragging === 'help', folded: folded.has('help') }"
              :style="panelStyle('help')" aria-label="Help">
       <div class="ph" title="Drag to move · double-click to put back" @pointerdown="startDrag('help', $event)" @dblclick="unpin('help', $event)">
         <span class="grip"><GripIcon /><span class="ov">Help</span></span>
+        <FoldButton k="help" name="help" />
         <button aria-label="Hide help" @click="vis.help = false">×</button>
       </div>
       <div class="legend">
@@ -246,10 +253,11 @@
       </div>
     </section>
 
-    <section id="pLaps" ref="lapsEl" class="glass float" :class="{ off: !vis.laps, dragging: dragging === 'laps' }"
+    <section id="pLaps" ref="lapsEl" class="glass float" :class="{ off: !vis.laps, dragging: dragging === 'laps', folded: folded.has('laps') }"
              :style="panelStyle('laps')" aria-label="Final results">
       <div class="ph" title="Drag to move · double-click to put back" @pointerdown="startDrag('laps', $event)" @dblclick="unpin('laps', $event)">
         <span class="grip"><GripIcon /><span class="ov">Final results</span></span>
+        <FoldButton k="laps" name="final results" />
         <button aria-label="Hide final results" @click="vis.laps = false">×</button>
       </div>
       <div class="lapscroll">
@@ -299,7 +307,8 @@
         </select>
       </div>
       <div v-if="vis.charts" id="chartsWrap">
-        <div class="row" style="margin-top:10px">
+        <!-- chart shift: desktop only (a phone's charts stay unshifted) -->
+        <div v-if="!compact" class="row" style="margin-top:10px">
           <label class="row" for="shift"><span class="ov faint"><span class="key" style="background:var(--s2)"></span>Chart shift</span>
             <input id="shift" :value="shift" type="range" :min="-shiftLimit" :max="shiftLimit" step="0.1" style="width:180px"
                    :style="fill(shift, -shiftLimit, shiftLimit, true)" @input="setShift(+$event.target.value)">
@@ -310,13 +319,14 @@
           <span class="note" style="margin-left:auto">Hover for values · click or drag to scrub</span>
         </div>
         <div class="charts">
+          <!-- the two plots are the same height (70 px, 48 px on a phone): Slip's chart is 14 px taller in all, for its time labels -->
           <span class="ov">Speed</span>
           <ReplayChart v-if="race" id="speedchart" :race="race" :series="chartSeries" :value="speedOf" :format="fmtSpeed"
-                       :height="96" :t="t" :mark-t="hover?.tt ?? null" label="Speed over race time" @seek="seek" @hover="chartT = $event" />
+                       :height="compact ? 58 : 80" :t="t" :mark-t="hover?.tt ?? null" label="Speed over race time" @seek="seek" @hover="chartT = $event" />
           <div v-else></div>
           <span class="ov">Slip</span>
           <ReplayChart v-if="race" id="slipchart" :race="race" :series="chartSeries" :value="maxSlip" :format="fmtPct" :max="1" percent
-                       :height="78" time-axis :t="t" :mark-t="hover?.tt ?? null" label="Wheel slip over race time" @seek="seek" @hover="chartT = $event" />
+                       :height="compact ? 72 : 94" time-axis :t="t" :mark-t="hover?.tt ?? null" label="Wheel slip over race time" @seek="seek" @hover="chartT = $event" />
           <div v-else></div>
         </div>
       </div>
@@ -328,7 +338,6 @@
 import { ref, reactive, shallowRef, computed, watch, watchEffect, nextTick, onMounted, onBeforeUnmount, h } from 'vue'
 import ReplayChart from '../components/ReplayChart.vue'
 import PartsBadge from '../components/PartsBadge.vue'
-import { useEventListener } from '../composables/useEventListener.js'
 import { classLetterColor } from '../utils/piInfo.js'
 import { formatAssists } from '../utils/assistsFormat.js'
 import { useRoute, useRouter } from 'vue-router'
@@ -421,9 +430,9 @@ const InfoTip = ({ text }) => h('button', {
 InfoTip.props = ['text']
 
 const SHOW = [
-  { key: 'timing', id: 'vTiming', label: 'Timing' },
+  { key: 'timing', id: 'vTiming', label: 'Roster' },     // (keys stay as they were: they name each viewer's saved layout)
   { key: 'charts', id: 'vCharts', label: 'Charts' },
-  { key: 'options', id: 'vOptions', label: 'Options' },
+  { key: 'options', id: 'vOptions', label: 'View options' },
   { key: 'laps', id: 'vLaps', label: 'Final results' },
   { key: 'help', id: 'vHelp', label: 'Help' },
 ]
@@ -477,7 +486,9 @@ const chartMarks = computed(() => (chartT.value == null ? [] : chartSeries.value
   .map(s => ({ ri: racers.value.indexOf(s.racer), tt: chartT.value - s.off, color: s.color }))
   .filter(m => m.tt >= 0 && m.tt <= end.value)))
 const labeled = reactive(new Set()), hiddenLines = reactive(new Set()), hiddenDots = reactive(new Set())   // a hidden dot hides its label too
-const vis = reactive({ timing: true, charts: true, options: true, laps: true, help: false, ...store.get('panels', {}) })
+// which panels are open: a first visit opens just the Roster and View options; after that, each viewer's own last choice
+// (saved in their browser below) -- a phone then closes them all, see `compact`
+const vis = reactive({ timing: true, charts: false, options: true, laps: false, help: false, ...store.get('panels', {}) })
 delete vis.labels   // the old Map labels switch, from an older saved layout: labels are per racer now
 const opacity = ref(store.get('opacity', 55))
 const units = ref(store.get('units', 'metric'))
@@ -508,35 +519,54 @@ const panelEls = { timing: timingEl, options: optionsEl, laps: lapsEl, help: hel
 const fitH = ref(600), barH = ref(60), botH = ref(220)
 
 // ---------------------------------------------------------------- compact layout (phones) and touch
-// A short or narrow window (a phone either way round) gets a slim header (the race facts as a subtitle, panel switches in
-// a menu), a slimmer playback bar, panels as drawers from the right one at a time, and a full-screen map mode. Desktop-size
-// windows never match, so they keep the floating layout.
+// A short or narrow window (a phone either way round) gets a slim header (the race facts as a subtitle), a slimmer
+// playback bar, an icon rail down the right edge whose icons open the panels as drawers beside it one at a time, and a
+// full-screen map mode. Desktop-size windows never match, so they keep the floating layout.
 const compactQuery = window.matchMedia('(max-height: 520px), (max-width: 700px)')
 const compact = ref(compactQuery.matches)
 const onCompactChange = e => { compact.value = e.matches }
 // a touchscreen-first device: the Controls list shows the map's gestures instead of mouse and keys
 const isTouch = window.matchMedia('(hover: none) and (pointer: coarse)').matches
-const menuOpen = ref(false), immersive = ref(false)
+const immersive = ref(false)
 const PANELS = Object.keys(panelEls)
-// one drawer at a time: opening one closes the others (and the menu that opened it)
+// one drawer at a time: opening one closes the others
 watch(() => PANELS.map(k => vis[k]), (now, was) => {
   if (!compact.value) return
   const opened = PANELS.find((k, i) => now[i] && !was?.[i])
-  if (opened) { PANELS.forEach(k => { if (k !== opened) vis[k] = false }); menuOpen.value = false }
+  if (opened) PANELS.forEach(k => { if (k !== opened) vis[k] = false })
 })
-// a phone starts with the map clear: every panel and the charts closed (the Panels menu opens them)
+// a phone starts with the map clear: every panel and the charts closed (the rail opens them); and with no chart shift,
+// which has no control there
 watch(compact, on => {
-  menuOpen.value = immersive.value = false
-  if (on) { PANELS.forEach(k => { vis[k] = false }); vis.charts = false }
+  immersive.value = false
+  if (on) { PANELS.forEach(k => { vis[k] = false }); vis.charts = false; shift.value = 0 }
   nextTick(layout)
 }, { immediate: true })
-// the Panels menu closes on a press anywhere outside it (or its button), or on Escape
-useEventListener(document, 'pointerdown', e => {
-  if (menuOpen.value && !e.target.closest('#panelmenu, #panelsbtn')) menuOpen.value = false
-})
-useEventListener(document, 'keydown', e => {
-  if (e.key === 'Escape') menuOpen.value = false
-})
+// a short desktop screen (a 1080p monitor gives the page ~950 px) starts with the charts closed, as they'd take a quarter
+// of the height; the Charts switch opens them
+const SHORT_SCREEN_PX = 1000
+if (!compact.value && window.innerHeight < SHORT_SCREEN_PX) vis.charts = false
+// desktop: panels folded down to their title bar (the ▾ by the ×), remembered per viewer like their positions
+const folded = reactive(new Set(store.get('folded', [])))
+watch(() => [...folded], keys => { store.set('folded', keys); nextTick(layout) })
+// the ▾ that folds a panel; none on a phone, where panels are drawers
+const FoldButton = ({ k, name }) => compact.value ? null : h('button', {
+  type: 'button', class: 'fold', 'aria-expanded': String(!folded.has(k)), onClick: () => flip(folded, k),
+  'aria-label': `${folded.has(k) ? 'Expand' : 'Collapse'} ${name}`, title: folded.has(k) ? 'Expand' : 'Collapse',
+}, h('svg', { width: 14, height: 14, viewBox: '0 0 14 14', 'aria-hidden': 'true' },
+  h('path', { d: folded.has(k) ? 'M3 9l4-4 4 4' : 'M3 5l4 4 4-4', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })))
+FoldButton.props = ['k', 'name']
+// the rail's icons, one per panel switch (same keys as SHOW), drawn in 16 px line art
+const RAIL_ICONS = {
+  timing: 'M2 4h1M5 4h9M2 8h1M5 8h9M2 12h1M5 12h9',   // a list
+  charts: 'M2 12l3.5-4 3 2.5L13 4',                    // a line chart
+  options: 'M2 5h12M2 11h12M5 3.5v3M11 9.5v3',         // two sliders
+  laps: 'M4 14V2M4 2.5h8l-2 3 2 3H4',                  // a flag
+  help: 'M6 6a2 2 0 1 1 3 1.7c-.7.4-1 .9-1 1.8M8 12.2v.3',   // a question mark
+}
+const RailIcon = ({ k }) => h('svg', { width: 20, height: 20, viewBox: '0 0 16 16', 'aria-hidden': 'true' },
+  h('path', { d: RAIL_ICONS[k], fill: 'none', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }))
+RailIcon.props = ['k']
 // a double-tap on the map: the middle plays / pauses, the sides skip 5 s; each flashes what it did (skips add up)
 const tapFx = ref(null)   // { side, secs, playing, n }; n restarts the flash on every tap
 let tapFxTimer = null
@@ -557,7 +587,7 @@ function onDoubleTap(zone) {
 function onMapTap(hit, x, y) {
   if (hit) onHover(hit, x, y)
   else if (hover.value) onHover(null)
-  else if (compact.value) { immersive.value = !immersive.value; menuOpen.value = false }
+  else if (compact.value) immersive.value = !immersive.value
 }
 
 const racers = computed(() => race.value?.racers ?? [])
@@ -994,6 +1024,10 @@ onBeforeUnmount(() => {
 .ph { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; color: var(--muted); }
 .ph button { width: 36px; height: 36px; min-height: 0; padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 26px; line-height: 1; letter-spacing: 0; }
 .ph button:hover { color: var(--fg); }
+.ph .fold { margin-left: auto; margin-right: -10px; display: grid; place-items: center; }   /* the ▾, beside the × */
+/* a folded panel (desktop): just its title bar, so the map behind it is clear */
+.replay:not(.compact) .float.folded > :not(.ph) { display: none; }
+.replay:not(.compact) .float.folded .ph { margin-bottom: 0; }
 
 #bar { left: 0; right: 0; top: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 20px;
   background: rgba(var(--glass-rgb), min(.92, calc(var(--op) + .15))); border-width: 0 0 1px; }
@@ -1188,7 +1222,7 @@ tr.compare + tr.setup td:first-child { box-shadow: inset 3px 0 0 var(--s2); }
 .cbtn[aria-expanded="true"] { background: var(--fg); color: var(--panel); border-color: var(--fg); }
 .cbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-/* header: one row; the track over a one-line subtitle of the race facts, then the Panels menu and full screen */
+/* header: one row; the track over a one-line subtitle of the race facts, then full screen (the panel switches are the rail) */
 .replay.compact #bar { flex-wrap: nowrap; gap: 8px; padding: 6px max(10px, env(safe-area-inset-right, 0px)) 6px max(10px, env(safe-area-inset-left, 0px)); }
 .replay.compact #racelink { flex: none; }
 .replay.compact #titleblock { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 0 1 auto; }
@@ -1196,35 +1230,64 @@ tr.compare + tr.setup td:first-child { box-shadow: inset 3px 0 0 var(--s2); }
 .replay.compact #facts { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; line-height: 1.2; color: var(--muted); }
 .replay.compact #facts > span { font: inherit; letter-spacing: normal; text-transform: none; }   /* one plain run, not meta's spaced caps */
 .replay.compact #meta + #loadmsg:not(:empty)::before { content: " · "; }
-.replay.compact #panelsbtn { margin-left: auto; }
-.replay.compact #panelmenu { display: none; }
-.replay.compact #bar.menuopen #panelmenu { display: flex; position: absolute; right: 8px; top: calc(100% + 6px); margin: 0; padding: 8px;
-  background: rgba(var(--glass-rgb), .96); border: 1px solid var(--line); box-shadow: 0 12px 30px rgba(0, 0, 0, .25); z-index: 6; }
-.replay.compact #panelmenu .show { flex-direction: column; }
-.replay.compact #panelmenu label.row { display: none; }   /* the opacity slider: not worth the room on a phone */
+.replay.compact #immbtn { margin-left: auto; }
+.replay.compact #panelmenu { display: none; }   /* the desktop panel switches and opacity: the rail stands in for them */
 
-/* playback bar: tighter, a ▶ icon, and the scrubber's Start / Finish words dropped (L2… stay) */
-.replay.compact #pBottom { left: 8px; right: 8px; bottom: max(8px, env(safe-area-inset-bottom, 0px)); padding: 6px 10px; }
+/* the icon rail: down the right edge, from the header to the bottom; an icon per panel, filled while it's open */
+.replay.compact { --railW: 48px; }
+#rail { right: 0; top: var(--barH); bottom: 0; width: calc(var(--railW) + env(safe-area-inset-right, 0px)); z-index: 5;
+  display: flex; flex-direction: column; align-items: center; gap: 6px; border-width: 0 0 0 1px;
+  padding: 8px env(safe-area-inset-right, 0px) max(8px, env(safe-area-inset-bottom, 0px)) 0; }
+.railbtn { all: unset; box-sizing: border-box; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 8px;
+  color: var(--muted); cursor: pointer; }
+.railbtn.on { background: var(--fg); color: var(--panel); }
+.railbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* playback bar: tighter, a ▶ icon, and the scrubber's Start / Finish words dropped (L2… stay); it stops at the rail */
+.replay.compact #pBottom { left: 8px; right: calc(var(--railW) + env(safe-area-inset-right, 0px) + 8px); bottom: max(8px, env(safe-area-inset-bottom, 0px)); padding: 6px 10px; }
 .replay.compact #pBottom > .row { flex-wrap: nowrap; gap: 8px; }
 .replay.compact #play { min-width: 44px; }
 .replay.compact #clock { font-size: 14px; min-width: 5ch; }
 .replay.compact #duration { display: none; }
 .replay.compact .slabels span:first-child, .replay.compact .slabels span:last-child { display: none; }
 
-/* panels: drawers from the right, one at a time, between the header and the playback bar, leaving the map in view on the
-   left; drag the title bar right (or ×) to close */
-.replay.compact .float { left: auto; right: 0; top: var(--barH); bottom: calc(var(--botH) + max(8px, env(safe-area-inset-bottom, 0px)) + 6px);
-  max-height: none; z-index: 4; border-width: 0 0 0 1px;
-  padding-left: 22px; padding-right: max(14px, env(safe-area-inset-right, 0px));
+/* panels: drawers beside the rail, one at a time, between the header and the playback bar, leaving most of the map in
+   view on the left; the rail icon again, a drag of the title bar to the right, or × closes one */
+.replay.compact .float { left: auto; right: calc(var(--railW) + env(safe-area-inset-right, 0px)); top: var(--barH); bottom: calc(var(--botH) + max(8px, env(safe-area-inset-bottom, 0px)) + 6px);
+  max-height: none; z-index: 4; border-width: 0 0 0 1px; padding-left: 22px; padding-right: 14px;
   background: rgba(var(--glass-rgb), .97); box-shadow: -12px 0 30px rgba(0, 0, 0, .2); }
-.replay.compact :is(#pTiming, #pOptions, #pLaps, #pHelp) { width: min(440px, 72%); max-width: none; }   /* (each panel sets its own width) */
+.replay.compact :is(#pTiming, #pOptions, #pLaps, #pHelp) { width: min(420px, 50%); max-width: none; }   /* (each panel sets its own width) */
 .replay.compact .float.off { transform: translateX(105%); }
 .replay.compact .float .ph { cursor: default; }
+
+/* phone panels: denser type and spacing than desktop, so a drawer shows a useful amount; controls stay tap-sized */
+.replay.compact .float table { font-size: 13px; }
+.replay.compact .float th { font-size: 10px; padding: 4px; }
+.replay.compact .float td { padding: 3px 4px; }
+.replay.compact #timing .g { padding-left: 10px; }
+.replay.compact #timing .ge { padding-right: 10px; }
+.replay.compact .hicon { width: 18px; height: 18px; }
+/* the Roster: one line per driver, the car name beside the name rather than under it */
+.replay.compact .driver > div { display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }
+.replay.compact .car { font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+.replay.compact .tog, .replay.compact .hbtn { width: 28px; height: 28px; }
+/* Focus and Compare: one short row, each label beside its dropdown */
+.replay.compact #pTiming .pickers { padding: 0 0 8px; gap: 8px; }
+.replay.compact #pTiming .pickers .field { flex-direction: row; align-items: center; gap: 6px; }
+.replay.compact #pTiming .pickers .field > span { flex: none; font-size: 10px; }
+.replay.compact .float select { min-height: 32px; font-size: 13px; padding: 0 6px; flex: 1; }
+/* View options and Final results: tighter gaps and type */
+.replay.compact .float .stack { gap: 8px; }
+.replay.compact .float .legend { gap: 6px; padding-top: 8px; font-size: 13px; }
+.replay.compact .float .field { gap: 4px; }
+.replay.compact .float .ov { font-size: 10.5px; }
+.replay.compact #pOptions .stack button:not(.info) { min-height: 32px; font-size: 11px; }   /* the option buttons, not the title bar's × */
 .replay.compact .float::before { content: ""; position: absolute; left: 7px; top: 50%; width: 4px; height: 40px; border-radius: 2px;
   background: rgba(var(--ink-rgb), .25); transform: translateY(-50%); }   /* the drawer's grab handle */
 
 /* full-screen map: the bars and drawers slide away; a play button and the way back stay */
 .replay.immersive #bar { transform: translateY(-100%); }
+.replay.immersive #rail { transform: translateX(110%); }
 .replay.immersive #pBottom { transform: translateY(calc(100% + 24px)); }
 .replay.immersive .float { opacity: 0; visibility: hidden; pointer-events: none; }
 .immctl { position: absolute; left: max(12px, env(safe-area-inset-left, 0px)); bottom: max(12px, env(safe-area-inset-bottom, 0px)); z-index: 3;
