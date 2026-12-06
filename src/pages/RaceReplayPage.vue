@@ -289,7 +289,7 @@
           <PlayIcon :playing="playing" :size="compact ? 18 : 20" />
         </button>
         <span id="clock" class="num">{{ fmtT(t) }}</span>
-        <div class="scrub">
+        <div class="scrub" @pointerdown="scrubFrom">
           <div class="strack">
             <div id="sfill" class="sfill" :style="{ width: `${(t / end) * 100}%` }"></div>
             <div id="sticks"><i v-for="c in lapTicks" :key="c.lap" :style="{ left: pct(c.start) }"></i></div>
@@ -832,24 +832,40 @@ function tick(now) {
   if (playing.value) requestAnimationFrame(tick)
 }
 
-// Space plays/pauses from anywhere: after picking from a dropdown or clicking a button, slider or the map
-// (a dropdown's own Space-opens-the-list is dropped on purpose; arrows and Alt+Down still work there). It's left
-// alone only on checkboxes and text fields, where Space ticks or types. A focused button or dropdown would also
-// act on Space, so that's canceled on both key down and key up.
-const spaceIsTheirs = el => el && (el.isContentEditable || (el.tagName === 'INPUT' && /^(checkbox|text|search|number)$/.test(el.type)))
-// Left / Right skip 5 s, except where the arrows already mean something (sliders, dropdowns, text fields).
-const arrowsAreTheirs = el => el && (el.isContentEditable || el.tagName === 'SELECT' || (el.tagName === 'INPUT' && el.type !== 'checkbox'))
+// Space plays/pauses and Left / Right skip 5 s from anywhere: after clicking the timeline or another slider, a
+// button, a checkbox or the map, or picking from a dropdown -- whatever has focus would otherwise take the key (a
+// slider steps, a dropdown changes or opens, a button or checkbox clicks), so that's canceled (Space on both key down
+// and key up, as a button clicks on Space's key up). Only text fields keep the keys, for typing.
+const keysAreTheirs = el => el && (el.isContentEditable || el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && /^(text|search|number|email|password)$/.test(el.type)))
 function onKeydown(e) {
-  if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && race.value && !e.altKey && !e.ctrlKey && !e.metaKey && !arrowsAreTheirs(document.activeElement)) {
+  if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && race.value && !e.altKey && !e.ctrlKey && !e.metaKey && !keysAreTheirs(document.activeElement)) {
     e.preventDefault()
     skip(e.key === 'ArrowRight' ? 5 : -5)
     return
   }
-  if (e.code !== 'Space' || spaceIsTheirs(document.activeElement)) return
+  if (e.code !== 'Space' || keysAreTheirs(document.activeElement)) return
   e.preventDefault()
   if (!e.repeat) togglePlay()
 }
-function onKeyup(e) { if (e.code === 'Space' && !spaceIsTheirs(document.activeElement)) e.preventDefault() }
+function onKeyup(e) { if (e.code === 'Space' && !keysAreTheirs(document.activeElement)) e.preventDefault() }
+
+// A press anywhere on the timeline jumps there and drags from it -- the slider itself does that over its own strip,
+// this covers the rest (the lap ticks and labels under it). The slider's dot runs from SCRUB_INSET in at each end.
+const SCRUB_INSET = 10   // px: half the dot's width (#scrub's thumb), as .strack's left and right
+function scrubFrom(e) {
+  if (e.target.id === 'scrub' || e.button !== 0 || !race.value) return
+  const bar = e.currentTarget
+  const jump = ev => {
+    const r = bar.getBoundingClientRect()
+    t.value = clamp((ev.clientX - r.left - SCRUB_INSET) / (r.width - 2 * SCRUB_INSET), 0, 1) * end.value
+  }
+  const stop = () => { bar.removeEventListener('pointermove', jump); bar.removeEventListener('pointerup', stop); bar.removeEventListener('pointercancel', stop) }
+  jump(e)
+  bar.setPointerCapture(e.pointerId)
+  bar.addEventListener('pointermove', jump)
+  bar.addEventListener('pointerup', stop)
+  bar.addEventListener('pointercancel', stop)
+}
 
 // ---------------------------------------------------------------- floating panels
 const place = reactive({ timing: null, options: null, laps: null, help: null })   // { left, top } in px
@@ -1141,7 +1157,7 @@ input[type=range]:not(#scrub):focus-visible::-moz-range-thumb { box-shadow: 0 0 
 
 /* timeline scrubber: thin track, played part filled, a tick + label at each lap start, round red handle.
    Track, ticks and labels are inset by half the handle so they line up with where the native handle travels. */
-.scrub { flex: 1 1 240px; position: relative; height: 38px; min-width: 0; }
+.scrub { flex: 1 1 240px; position: relative; height: 38px; min-width: 0; cursor: pointer; user-select: none; touch-action: none; }
 .strack { position: absolute; left: 10px; right: 10px; top: 8px; height: 4px; background: rgba(var(--ink-rgb), .25); }
 .sfill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--fg); }
 #sticks i { position: absolute; top: -5px; width: 2px; height: 14px; margin-left: -1px; background: var(--muted); }
