@@ -36,7 +36,7 @@
         <h1 id="title">{{ race ? race.track : 'Race replay' }}</h1>
         <span id="facts">
           <span v-if="race" id="meta" class="ov">{{ race.racers.length }} racers · {{ fmtT(race.end) }}</span>
-          <span id="loadmsg" :class="{ err: loadError }">{{ loadError || loadMsg }}</span>
+          <span id="loadmsg" :class="{ err: mapError || loadError }">{{ mapError || loadError || loadMsg }}</span>
         </span>
       </div>
       <!-- compact: the panel switches live in the icon rail (below), and the bars can be hidden for a full-screen map -->
@@ -463,6 +463,11 @@ const store = {
 // ---------------------------------------------------------------- state
 const race = shallowRef(null)   // buildRace() output; shallow: thousands of samples don't need to be reactive
 const loadMsg = ref('No race loaded'), loadError = ref('')
+// the map couldn't start (no WebGL): shown over any load message, since no replay can be drawn on this browser
+const mapError = ref('')
+const NO_3D_GRAPHICS = "Your browser couldn't start 3D graphics (WebGL), which the replay map needs. Turn on " +
+  "hardware acceleration in your browser's settings and fully restart the browser; if that doesn't help, update " +
+  'your graphics driver or try another browser.'
 const t = ref(0), playing = ref(false), speed = ref(1)
 const focus = ref(null), compare = ref(null)   // slots
 const traceMode = ref('slip')
@@ -946,7 +951,7 @@ const barsResized = new ResizeObserver(() => layout())
 
 onMounted(() => {
   fit()
-  map = createReplayMap(canvas.value, { view, onHover, onTap: onMapTap, onDoubleTap })
+  map = createReplayMap(canvas.value, { view, onHover, onTap: onMapTap, onDoubleTap, onError: () => { mapError.value = NO_3D_GRAPHICS } })
   compactQuery.addEventListener('change', onCompactChange)
   stopDrawing = watchEffect(() => { void prefsStore.darkMode; map.draw() })   // draw() reads view(), so any change it shows redraws; plus theme flips
   barsResized.observe(bar.value)

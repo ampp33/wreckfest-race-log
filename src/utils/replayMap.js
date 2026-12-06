@@ -123,7 +123,10 @@ class PaddedOrbitView extends OrbitView {
   getViewportType() { return PaddedOrbitViewport }
 }
 
-export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
+// onError(err): the map can't run, e.g. the browser couldn't create a WebGL context (hardware acceleration off, GPU
+// blocklisted, or Chrome's GPU process wedged); the map stops drawing after it.
+export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onError }) {
+  let failed = false
   // the 2D layer over the map, for the cars, labels, start/finish strip, badges and rings
   const over = document.createElement('canvas')
   over.setAttribute('aria-hidden', 'true')
@@ -225,6 +228,13 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
     views: new PaddedOrbitView({ orbitAxis: 'Y', fovy: 35 }),
     controller: { doubleClickZoom: false, inertia: false, keyboard: false },
     pickingRadius: 8,
+    // fatal only when deck never got a GPU device (no WebGL); a later error (a layer's) is logged and drawing goes on
+    onError: err => {
+      console.error(err)
+      if (deck.device) return
+      failed = true
+      onError?.(err)
+    },
     getCursor: ({ isDragging }) => (isDragging ? 'grabbing' : 'grab'),
     onViewStateChange: ({ viewState: vs }) => {
       setView({ ...viewState, ...vs, rotationOrbit: mode === 'chase' ? viewState.rotationOrbit : vs.rotationOrbit })
@@ -610,6 +620,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
   // ---------------------------------------------------------------- draw
   function draw() {
     const v = view()   // read in full, so the page's watchEffect sees every input
+    if (failed) return
     lastV = v
     if (!v.race) { deck.setProps({ layers: [] }); drawOverlay(); return }
     elevation = v.elevation
