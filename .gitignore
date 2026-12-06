@@ -18,3 +18,4 @@ supabase/
 # local telemetry/replay dev tools (collector, slimmer, prototype viewer); not part of the site
 /tools/race-replay/
 /tools/telemetry/
+/tools/track-routes/

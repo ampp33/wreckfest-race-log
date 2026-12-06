@@ -24,6 +24,10 @@ create table if not exists wf1.track_variations (
     name text not null,
     slug text not null,
     created_at timestamptz not null default now(),
+    -- the layout's road (its AI route, which the game's minimap is drawn from) and start/finish line, for the replay
+    -- viewer. Extracted from the game's files by tools/extract-track-routes.py and loaded with the SQL it writes; its
+    -- shape is documented there.
+    route jsonb,
     unique (track_id, slug)
 );
 
@@ -39,6 +43,7 @@ create table if not exists wf1.vehicles (
 -- For projects upgrading from an earlier schema version: add the columns
 -- if they're missing. Safe to leave in even on a fresh install.
 alter table wf1.vehicles add column if not exists image_url text;
+alter table wf1.track_variations add column if not exists route jsonb;
 
 -- Goals: per-user lap-time goal and notes for a track variation.
 create table if not exists wf1.goals (

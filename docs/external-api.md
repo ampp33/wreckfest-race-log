@@ -64,29 +64,31 @@ convention — field names must exactly match the SQL parameter names):
 | `parts`              | object  | no       | Engine and armor upgrades on the calling player's car, as a single JSON object — see shape below. Stored verbatim as `jsonb`. The same object may also appear in that player's `results_roster` entry. |
 | `replay`             | string  | no       | The race's per-second telemetry for the replay viewer: the replay JSON (below), **gzipped, then base64-encoded**. At most 2 MB gzipped. Stored briefly, then moved to public storage and shown as a camera link on the race. Omit it if the race wasn't recorded. |
 
-#### `replay` file shape (version 2)
+#### `replay` file shape (version 3)
 
 About one sample a second for every racer, timed by the race clock. Racers are in the **same order as
 `results_roster`** (finishing order), so `racers[i]` is `results_roster[i]`; names, cars and the track come
 from the race, not the file. A racer with no data in a sample has `null` at that index in every array.
 
 ```json
-{"version": 2, "t_ms": [336, 1344, 2336], "racers": [
+{"version": 3, "t_ms": [336, 1344, 2336], "racers": [
   {"x": [2870, 2871, 2872], "y": [-11, -11, -11], "z": [892, 893, 899], "kmh": [100, 104, 108],
    "gear": [3, 3, 3], "pos": [2, 2, 2], "slip": [[1, 1, 6, 5], [0, 1, 4, 4], [0, 0, 3, 2]],
    "hp": [100, 100, 93], "dmg": [[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [79, 129, 4, 1, 0, 0, 22, 52, 33, 4, 1]],
-   "laps_ms": [66418, 62492, 62343]}]}
+   "laps_ms": [66418, 62492, 62343],
+   "resets": [{"t_ms": 1840, "from": [2871, -11, 896], "to": [2851, -10, 880]}]}]}
 ```
 
 | Field | Notes |
 |---|---|
-| `version` | Layout of this file, currently `2`. The site checks it before reading the rest. Version `1` is the same without `hp` and `dmg`; the site still reads it. |
+| `version` | Layout of this file, currently `3`. The site checks it before reading the rest. Version `2` is the same without `resets`, and version `1` also without `hp` and `dmg`; the site still reads both, but shows no resets for them. |
 | `t_ms` | Race clock (ms since the green light) at each sample. Each sample's lap and time into the lap are rebuilt from it and `laps_ms`. |
 | `x`, `y`, `z` | Position in decimeters, the game's left-handed coordinates (y up). |
 | `kmh`, `gear`, `pos` | Speed (km/h, rounded), gear (-1 reverse, 0 neutral), live race position. |
 | `slip` | Per wheel FL, FR, RL, RR: absolute slip in whole percent (0 gripping, 100 sliding). |
 | `hp` | Health left, whole percent (100 undamaged, 0 wrecked). `null` when unknown. |
 | `dmg` | Damage per damage sector, whole percent: 0 intact, 100 is where the game counts the sector destroyed, and damage keeps adding up past it (values over 100 are normal), in the game's sector order: front left, front right, rear left, rear right, side left, side right, engine, then sectors the game doesn't name (usually 11 in all). `null` when unknown. |
+| `resets` | Each time the game put the racer's car back on the road (theirs or the game's call), in order: `t_ms` the race clock when it landed, `from` where the car was just before (decimeters, as `x`/`y`/`z`), `to` where it was put. Seen as it happens, at the plugin's poll rate, not guessed from the samples. |
 | `laps_ms` | Completed lap times in order, the final lap included: the racer's lap times from the race result when the plugin could resolve them all, otherwise the line crossings seen while recording (which miss the final lap, as the game doesn't report a lap time for it). |
 
 Change the layout → bump `version`, and teach the site's reader (`fromStored` in
