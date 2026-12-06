@@ -22,8 +22,8 @@
       <div class="who"><span class="big">P{{ card.sample.position }}</span><span>{{ card.name }}</span></div>
       <dl>
         <template v-for="[k, v] in card.rows" :key="k"><dt>{{ k }}</dt><dd>{{ v }}</dd></template>
-        <dt>Grip</dt>
-        <dd><span class="wheels" :title="slipTitle(card.sample.slip)"><i v-for="(bg, w) in wheels(card.sample.slip)" :key="w" :style="{ background: bg }"></i></span></dd>
+        <dt>Slip</dt>
+        <dd>{{ maxSlip(card.sample) == null ? '—' : fmtPct(maxSlip(card.sample)) }} <span class="wheels" style="margin-left: 6px" :title="slipTitle(card.sample.slip)"><i v-for="(bg, w) in wheels(card.sample.slip)" :key="w" :style="{ background: bg }"></i></span></dd>
       </dl>
     </div>
 
@@ -266,8 +266,8 @@
           <tbody>
             <tr v-for="(racer, i) in racers" :key="racer.slot">
               <td class="clip">{{ racer.name }}</td>
-              <td v-for="k in lapSheet.n" :key="k" class="n" :class="{ fastest: racer.laps[k - 1] === lapSheet.fastest }">{{ fmtMs(racer.laps[k - 1]) }}</td>
-              <td class="n" :class="lapSheet.best(racer) === lapSheet.fastest ? 'fastest' : 'best'">{{ fmtMs(lapSheet.best(racer)) }}</td>
+              <td v-for="k in lapSheet.n" :key="k" class="n" :class="{ fastest: racer.laps[k - 1] === lapSheet.fastest }">{{ fmtLap(racer.laps[k - 1]) }}</td>
+              <td class="n" :class="lapSheet.best(racer) === lapSheet.fastest ? 'fastest' : 'best'">{{ fmtLap(lapSheet.best(racer)) }}</td>
               <td class="n pos">{{ roster[racer.slot]?.position ?? i + 1 }}</td>
             </tr>
           </tbody>
@@ -345,6 +345,10 @@ import { buildRace, fromStored, roadFromRoute, at, lapCrossings, lapStart, maxSl
 import { getRace, getTrackRoute } from '../services/raceService.js'
 import { createReplayMap } from '../utils/replayMap.js'
 import { prefsStore } from '../stores/prefsStore.js'
+import { formatMsToTime } from '../utils/timeFormat.js'
+
+// Final results: lap times to the millisecond (the live clocks stay at tenths)
+const fmtLap = ms => (ms > 0 ? formatMsToTime(ms) : '—')
 
 // the ⋮⋮ grip on a panel's title bar
 const GripIcon = () => h('svg', { width: 10, height: 14, viewBox: '0 0 10 14', 'aria-hidden': 'true' },
