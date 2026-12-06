@@ -147,6 +147,18 @@ export async function getRace(id) {
   return data && flattenRace(data)
 }
 
+// A variation's track route (its road and start/finish line; see tools/extract-track-routes.py), null when it hasn't
+// been loaded.
+export async function getTrackRoute(variationId) {
+  const { data, error } = await supabase
+    .from('track_variations')
+    .select('route')
+    .eq('id', variationId)
+    .maybeSingle()
+  if (error) throw error
+  return data?.route ?? null
+}
+
 // The lap splits and results roster a `light` list fetch left out.
 export async function getRaceDetails(id) {
   const { data, error } = await supabase

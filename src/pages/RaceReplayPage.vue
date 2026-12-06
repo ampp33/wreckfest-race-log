@@ -341,8 +341,8 @@ import PartsBadge from '../components/PartsBadge.vue'
 import { classLetterColor } from '../utils/piInfo.js'
 import { formatAssists } from '../utils/assistsFormat.js'
 import { useRoute, useRouter } from 'vue-router'
-import { buildRace, fromStored, at, lapCrossings, lapStart, maxSlip, fmtT, fmtT2, fmtMs, gearTxt, carTxt, clamp } from '../utils/raceReplay.js'
-import { getRace } from '../services/raceService.js'
+import { buildRace, fromStored, roadFromRoute, at, lapCrossings, lapStart, maxSlip, fmtT, fmtT2, fmtMs, gearTxt, carTxt, clamp } from '../utils/raceReplay.js'
+import { getRace, getTrackRoute } from '../services/raceService.js'
 import { createReplayMap } from '../utils/replayMap.js'
 import { prefsStore } from '../stores/prefsStore.js'
 
@@ -672,9 +672,13 @@ async function openStored(id) {
     const row = await getRace(id)
     if (!row) throw new Error('race not found, or its driver is private')
     if (row.replay?.status !== 'stored') throw new Error('this race has no replay yet')
-    const res = await fetch(row.replay.storage_url)
+    // the track's road is a nice-to-have: without it (none sent yet, or it fails to load) the replay plays as before
+    const [res, trackRoute] = await Promise.all([
+      fetch(row.replay.storage_url),
+      getTrackRoute(row.track_variation_id).catch(() => null),
+    ])
     if (!res.ok) throw new Error(`replay download failed (${res.status})`)
-    load(fromStored(await res.json(), row), `${row.driver?.display_name ?? ''} · ${new Date(row.datetime).toLocaleString()}`, Number(row.place) - 1,
+    load({ ...fromStored(await res.json(), row), road: roadFromRoute(trackRoute) },`${row.driver?.display_name ?? ''} · ${new Date(row.datetime).toLocaleString()}`, Number(row.place) - 1,
       row.results_roster || [])
   } catch (err) {
     loadMsg.value = ''
@@ -985,6 +989,7 @@ onBeforeUnmount(() => {
   --other: #7A7A76;                  /* everyone else's dots and thin lines */
   --ramp-lo: #F4CBC8; --ramp-hi: #8C0606;   /* focus line: pale red (grip) to deep red (sliding / fast) */
   --ramp2-lo: #A6A6A2; --ramp2-hi: #0B0A07; /* compare line: mid gray to ink */
+  --road: #3A3833;                   /* the track's road: an ink slab, under the red focus line and the grays */
   --display: "Hey November", "Switzer", "Helvetica Neue", Helvetica, Arial, sans-serif;
   --body: "Switzer", "Helvetica Neue", Helvetica, Arial, sans-serif;
   position: relative; overflow: hidden; background: var(--bg); color: var(--fg); font: 16px/1.45 var(--body);
@@ -994,13 +999,14 @@ onBeforeUnmount(() => {
   color-scheme: dark;
   --bg: #000000; --panel: #0A0A0A; --fg: #F5F4F0; --muted: #B4B2A9; --faint: #93918A;
   --ink-rgb: 245, 244, 240; --glass-rgb: 10, 10, 10;
-  --grid: #1C1C1A;
+  --grid: #232321;
   --accent: #E5332F;                 /* the site's red (dark-theme step) */
   --s1: #E5332F; --s2: #D9D7D0;      /* focus racer red, compare racer warm white */
   --on-s1: #FFFFFF; --on-s2: #0A0A0A; --on-other: #FFFFFF;
-  --other: #3B3B39;
+  --other: #7A7872;                  /* everyone else's dots and thin lines: bright enough to follow on black */
   --ramp-lo: #4A1311; --ramp-hi: #FF5B50;   /* focus line: dim red (grip) to bright red (sliding / fast) */
-  --ramp2-lo: #7A7872; --ramp2-hi: #FFFFFF; /* compare line: mid gray to white; its low end must stay well above the gray track outline (#3B3B39) */
+  --ramp2-lo: #A6A49D; --ramp2-hi: #FFFFFF; /* compare line: light gray to white; its low end must stay well above the other racers' gray (--other) */
+  --road: #C9C6BC;                   /* the road: a light slab on black, the racers' lines dark-on-light over it */
 }
 .replay *, .replay *::before, .replay *::after { box-sizing: border-box; }
 .ov { font-weight: 500; font-size: 12px; line-height: 1; letter-spacing: .2em; text-transform: uppercase; }

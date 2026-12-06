@@ -2,8 +2,10 @@
 // racer, and how were they doing, at time t". Pure functions, no DOM; RaceReplayPage renders, replayMap draws.
 //
 // File: { track, samples: [{ t, racers: [{ slot, name, car, lap, position, lap_time_ms, last_lap_ms,
-//         x, y, z, speed_kmh, gear, slip: [FL, FR, RL, RR], health?, damage? }] }] }, one sample a second.
-//         health: 0-100; damage: per sector 0 intact .. 1+ destroyed (see fromStored); both from stored v2 only.
+//         x, y, z, speed_kmh, gear, slip: [FL, FR, RL, RR], health?, damage? }] }], resets?, road? }, one sample a second.
+//         road: roadFromRoute()'s, the track's road for the map.
+//         health: 0-100; damage: per sector 0 intact .. 1+ destroyed (see fromStored); both from stored v2 on.
+//         resets: [{ slot, t, from: {x, y, z}, to: {x, y, z} }], the plugin's (stored v3 on); none, none shown.
 
 export const SUB = 6   // curve points per recorded second
 
@@ -15,6 +17,7 @@ export const gearTxt = g => (g == null ? '—' : g === 0 ? 'N' : g < 0 ? 'R' : S
 export const carTxt = c => (c ? c.replace(/_(ai_)?\d+$/, '').replace(/^\d+_/, '').replace(/_/g, ' ') : '')
 export const maxSlip = sample => (sample.slip ? Math.max(...sample.slip.map(Math.abs)) : null)
 export const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
+export const median = xs => { const s = [...xs].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2 }
 
 // ---------------------------------------------------------------- building a race
 export function buildRace(data) {
@@ -40,18 +43,160 @@ export function buildRace(data) {
     T,
     end: T.at(-1),
     racers,
+    road: data.road ?? null,   // roadFromRoute()'s, when the track's route is known
   }
   for (const racer of racers) {
-    racer.joined = racer.rows.slice(0, -1).map((_, i) => joinedStep(racer.rows, i, T))
+    // each step (sample i to i + 1): the reset in it, if the car was put back on the road then; else driven, if
+    // there's data at both ends
+    const resets = (data.resets ?? []).filter(reset => reset.slot === racer.slot)
+    racer.stepReset = T.slice(0, -1).map((t, i) => resets.find(reset => t < reset.t && reset.t <= T[i + 1]) ?? null)
+    racer.joined = racer.stepReset.map((reset, i) => !reset && hasPos(racer.rows[i]) && hasPos(racer.rows[i + 1]))
     // a racer who quit (the results roster says so): gone from the race at the first sample after their last one with
     // a position -- when at() stops placing their car, so the map drops their lines with their dot
     const lastSeen = racer.rows.findLastIndex(hasPos)
     racer.quitAt = racer.quit ? T[lastSeen + 1] ?? T[lastSeen] ?? 0 : null
-    racer.dense = spline(racer.rows, racer.joined)
+    racer.dense = spline(racer, T)
     racer.laps = lapCrossings(race, racer).map(c => c.lapMs)
   }
   race.bounds = trackBounds(racers)
+  if (race.road) race.road = seatRoad(race.road, racers)
   return race
+}
+
+// A route's heights aren't the road's surface on every track (Dirt Devil's sits flat 3 m above its bowl, Firwood's
+// stays flat while the cars climb 7 m), so the road is laid on where the cars drove. Per line across the road: every
+// racer's drawn path within SEAT_REACH meters along the road of it, measured across the road (u, from the line's center
+// toward its right end) and up (y); a straight line y = a + b·u fitted to them gives the line's height (a) and its bank
+// (b) -- a bank only when the cars covered at least MIN_BANK_SPREAD of the road's width, else the route's own. Lines
+// no car came near are filled in between the nearest seated lines on each side. The road is laid at the car paths'
+// own height, not the ground under the cars: the map draws it a little lower, a fixed amount on screen (replayMap's
+// ROAD_SINK), so the gap doesn't grow with the elevation exaggeration.
+// shortcut: a car on a bridge counts for the road under it too (no level check); fine while crossings are near the
+// same height (Figure 8s), revisit if a track stacks roads far apart
+const SEAT_REACH = 10         // meters along the road either side of a line whose car points shape it
+const DROP_REACH = 3          // meters along the road either side of a line whose lowest car can lower it
+const BANK_SMOOTH = 30        // meters along the road either side over which a bank is smoothed
+const DROP_SMOOTH = 8        // meters along the road either side over which those drops are smoothed
+const SEAT_MARGIN = 2         // meters past the road's edges that still count as on it
+const MIN_BANK_SPREAD = 4     // meters across the road the cars must cover to measure its bank
+const MAX_BANK = 0.6          // rise per meter across: steeper fits are noise (0.6 is about 31°)
+const MAX_UNDER_ROAD = 4      // meters: a car further than this under the fitted road is off it, not on a dip in it
+function seatRoad(road, racers) {
+  // the drawn paths' points, skipping reset steps (their lines cut through the air)
+  const points = racers.flatMap(r => r.dense.filter((p, j) => p && (j % SUB === 0 || r.joined[Math.floor(j / SUB)])))
+  const routes = road.routes.map(route => seatRoute(route, points))
+  if (routes.every(r => r === null)) return road   // no cars on the road: keep the route's own heights
+  const seated = routes.map((r, ri) => r ?? { ...road.routes[ri], frames: null })
+  let finish = road.finish
+  if (finish) {
+    // the finish line takes the height and bank of the nearest seated line across the road
+    const c = midpoint(finish.left, finish.right)
+    const frame = seated.flatMap(r => r.frames ?? []).reduce((best, f) => (Math.hypot(f.c.x - c.x, f.c.z - c.z) < Math.hypot(best.c.x - c.x, best.c.z - c.z) ? f : best))
+    finish = { ...finish, left: { ...finish.left, y: frame.heightAt(finish.left) }, right: { ...finish.right, y: frame.heightAt(finish.right) } }
+  }
+  return { ...road, routes: seated.map(({ frames, ...route }) => route), finish }
+}
+
+const midpoint = (p, q) => ({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2, z: (p.z + q.z) / 2 })
+
+// One route's lines seated on the points (see seatRoad), with each line's frame { c, heightAt(point) } for the finish
+// line; null when no point is on it.
+function seatRoute(route, points) {
+  const lines = route.safe, n = lines.length
+  // each line's frame: center, unit vector across (left -> right), half-width, distance along the road
+  let along = 0
+  const frames = lines.map((line, k) => {
+    const c = midpoint(line.left, line.right)
+    if (k > 0) { const p = midpoint(lines[k - 1].left, lines[k - 1].right); along += Math.hypot(c.x - p.x, c.z - p.z) }
+    const width = Math.hypot(line.right.x - line.left.x, line.right.z - line.left.z) || 1
+    return { c, ax: (line.right.x - line.left.x) / width, az: (line.right.z - line.left.z) / width, half: width / 2, along,
+             routeBank: (line.right.y - line.left.y) / width }
+  })
+  const length = route.loop ? along + Math.hypot(frames[0].c.x - frames[n - 1].c.x, frames[0].c.z - frames[n - 1].c.z) : along
+  const across = (f, p) => (p.x - f.c.x) * f.ax + (p.z - f.c.z) * f.az
+
+  // each point goes to its nearest line, if it's on the road there
+  const near = frames.map(() => [])
+  for (const p of points) {
+    let best = -1, bestD = Infinity
+    frames.forEach((f, k) => { const d = (p.x - f.c.x) ** 2 + (p.z - f.c.z) ** 2; if (d < bestD) { bestD = d; best = k } })
+    const u = across(frames[best], p)
+    if (Math.abs(u) <= frames[best].half + SEAT_MARGIN) near[best].push({ u, y: p.y, p })
+  }
+  if (!near.some(list => list.length)) return null
+
+  // the fit per line, from the points on lines within SEAT_REACH of it along the road
+  const gap = (a, b) => { const d = Math.abs(frames[a].along - frames[b].along); return route.loop ? Math.min(d, length - d) : d }
+  const fits = frames.map((f, k) => {
+    const pts = frames.flatMap((_, j) => (gap(j, k) <= SEAT_REACH ? near[j] : []))
+    if (!pts.length) return null
+    const meanU = pts.reduce((s, p) => s + p.u, 0) / pts.length, meanY = pts.reduce((s, p) => s + p.y, 0) / pts.length
+    const us = pts.map(p => p.u), spread = Math.max(...us) - Math.min(...us)
+    const varU = pts.reduce((s, p) => s + (p.u - meanU) ** 2, 0)
+    const bank = spread >= MIN_BANK_SPREAD
+      ? clamp(pts.reduce((s, p) => s + (p.u - meanU) * (p.y - meanY), 0) / varU, -MAX_BANK, MAX_BANK)
+      : f.routeBank
+    return { height: meanY - bank * meanU, bank }   // height at the line's center
+  })
+
+  // lines with no fit: between the nearest fitted lines before and after, by distance along the road
+  const fitted = fits.map((fit, k) => (fit ? k : -1)).filter(k => k >= 0)
+  const filled = fits.map((fit, k) => {
+    if (fit) return fit
+    const after = fitted.find(j => j > k) ?? (route.loop ? fitted[0] : null)
+    const before = fitted.findLast(j => j < k) ?? (route.loop ? fitted.at(-1) : null)
+    if (before == null || after == null) return fits[before ?? after]   // past an open route's ends: the nearest
+    const toBefore = gap(before, k), toAfter = gap(k, after), w = toBefore / (toBefore + toAfter || 1)
+    return { height: fits[before].height + (fits[after].height - fits[before].height) * w,
+             bank: fits[before].bank + (fits[after].bank - fits[before].bank) * w }
+  })
+
+  // then smoothed along the road: each line's height averaged over the lines within SEAT_REACH and its bank over
+  // BANK_SMOOTH (a bank comes and goes over a whole corner), nearer ones weighing more (a tent), so neighboring fits
+  // from different handfuls of points don't crinkle the surface
+  const tent = (k, reach, value) => {
+    let w = 0, sum = 0
+    frames.forEach((_, j) => {
+      const weight = reach - gap(j, k)
+      if (weight > 0) { w += weight; sum += value(j) * weight }
+    })
+    return sum / w
+  }
+  const smooth = frames.map((_, k) => ({ height: tent(k, SEAT_REACH, j => filled[j].height), bank: tent(k, BANK_SMOOTH, j => filled[j].bank) }))
+  // then lowered so no car goes under it: each line drops by the most any point within DROP_REACH of it sits below its
+  // surface (but a point more than MAX_UNDER_ROAD below is a car off the road -- falling off the world, mid-air -- and
+  // doesn't count)
+  const surface = (k, p) => smooth[k].height + smooth[k].bank * across(frames[k], p)
+  const drop = frames.map((_, k) => {
+    let most = 0
+    frames.forEach((_, j) => {
+      if (gap(j, k) > DROP_REACH) return
+      for (const point of near[j]) {
+        const under = surface(k, point.p) - point.y
+        if (under > most && under <= MAX_UNDER_ROAD) most = under
+      }
+    })
+    return most
+  })
+  // the drops smoothed along the road so it isn't bumpy, but never shallower than a line's own (or a car would show
+  // under it): each line first takes the deepest drop within DROP_SMOOTH of it, then those are averaged over the same
+  // reach, nearer weighing more (a tent) -- every value averaged is at least the line's own drop, so the average is too
+  const within = (k, f) => frames.forEach((_, j) => { const d = gap(j, k); if (d <= DROP_SMOOTH) f(j, d) })
+  const deepest = frames.map((_, k) => { let most = 0; within(k, j => { most = Math.max(most, drop[j]) }); return most })
+  const smoothDrop = frames.map((_, k) => {
+    let w = 0, sum = 0
+    within(k, (j, d) => { const weight = DROP_SMOOTH + 1 - d; w += weight; sum += deepest[j] * weight })
+    return sum / w
+  })
+  const heightAt = (k, p) => surface(k, p) - smoothDrop[k]
+  // race lines are the same sectors as the safe ones, one for one
+  const seat = (line, k) => ({ left: { ...line.left, y: heightAt(k, line.left) }, right: { ...line.right, y: heightAt(k, line.right) } })
+  return {
+    ...route,
+    safe: route.safe.map(seat),
+    race: route.race.map(seat),
+    frames: frames.map((f, k) => ({ c: f.c, heightAt: p => heightAt(k, p) })),
+  }
 }
 
 function trackBounds(racers) {
@@ -73,61 +218,53 @@ function trackBounds(racers) {
 const cr = (a, b, c, d, f) => 0.5 * (2 * b + (c - a) * f + (2 * a - 5 * b + 4 * c - d) * f * f + (3 * b - a - 3 * c + d) * f * f * f)
 export const hasPos = sample => sample && sample.x != null
 
-// A reset: the game puts a wrecked or stuck car back on the road, rolling slowly, usually behind where it was going.
-// In the samples it's a step (sample i to i + 1) that covers more ground than the car's speed allows, coming out slow.
-// From real races: normal steps go up to ~13-19 m past what their speeds allow (the readings jitter at speed); long
-// resets go 15-217 m past it; every reset comes out at 6-33 km/h, and nearly all in 1st gear. A short one (the car put
-// back just a few meters away) shows as a jump of 5+ m more than its average speed covers, backwards, without being in
-// reverse: a car rolling forward can't go meters backwards by itself.
-const RESET_MAX_KMH_AFTER = 35
-const LONG_RESET_EXTRA_M = 15    // past the faster of the two speeds, for the whole step
-const SHORT_RESET_EXTRA_M = 5    // past the average of the two speeds
-const REVERSE_GEAR = -1
-function isReset(rows, i, T) {
-  const a = rows[i], b = rows[i + 1], seconds = T[i + 1] - T[i]
-  const speedBefore = (a.speed_kmh ?? 0) / 3.6, speedAfter = (b.speed_kmh ?? 0) / 3.6   // m/s
-  if ((b.speed_kmh ?? 0) > RESET_MAX_KMH_AFTER) return false
-  const movedM = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z)
-  if (movedM - Math.max(speedBefore, speedAfter) * seconds > LONG_RESET_EXTRA_M) return true
-  const inReverse = a.gear === REVERSE_GEAR || b.gear === REVERSE_GEAR
-  return !inReverse &&
-    movedM - ((speedBefore + speedAfter) / 2) * seconds > SHORT_RESET_EXTRA_M &&
-    jumpedBackwards(rows, i)
-}
-// Did the step from sample i go against the car's last direction of travel at speed (the latest earlier step at over
-// 20 km/h, within 15 samples)? Unknown counts as no.
-function jumpedBackwards(rows, i) {
-  const a = rows[i], b = rows[i + 1], jumpM = Math.hypot(b.x - a.x, b.z - a.z)
-  for (let j = i - 1; j >= Math.max(0, i - 15); j--) {
-    const p = rows[j], q = rows[j + 1]
-    if (!hasPos(p) || !hasPos(q) || (p.speed_kmh ?? 0) <= 20) continue
-    const travelM = Math.hypot(q.x - p.x, q.z - p.z)
-    if (travelM < 1) continue
-    const cosine = ((b.x - a.x) * (q.x - p.x) + (b.z - a.z) * (q.z - p.z)) / (jumpM * travelM)
-    return cosine < -0.3   // more backwards than sideways
-  }
-  return false
-}
-// Does the car drive from sample i to the next? Not across a gap in the data, nor a reset: there the line breaks and
-// the car jumps.
-const joinedStep = (rows, i, T) => hasPos(rows[i]) && hasPos(rows[i + 1]) && !isReset(rows, i, T)
+const lerpPos = (p, q, f) => ({ x: p.x + (q.x - p.x) * f, y: p.y + (q.y - p.y) * f, z: p.z + (q.z - p.z) * f })
 
-// the point f (0..1) of the way from sample i to i+1 (a joined step); the curve's outer points only from joined steps
-function curvePos(rows, joined, i, f) {
-  const b = rows[i], c = rows[i + 1]
-  const a = joined[i - 1] ? rows[i - 1] : b, d = joined[i + 1] ? rows[i + 2] : c
-  return { x: cr(a.x, b.x, c.x, d.x, f), y: cr(a.y, b.y, c.y, d.y, f), z: cr(a.z, b.z, c.z, d.z, f) }
+// A step with a reset in it: the car drives from sample a to where it was taken from until the reset, then from where
+// it was put down on to sample b. Where it is at time tt in that step.
+function resetStepPos(a, b, reset, t0, t1, tt) {
+  if (tt < reset.t) return lerpPos(a, reset.from, (tt - t0) / (reset.t - t0))
+  return lerpPos(reset.to, b, (tt - reset.t) / (t1 - reset.t || 1))
 }
 
-// dense curve: index k*SUB is sample k; null between samples that aren't joined (a gap or a reset)
-function spline(rows, joined) {
+// the point f (0..1) of the way from sample i to i+1 (a joined step); the curve's outer points only from joined steps.
+// Catmull-Rom with tangents scaled by the steps' real lengths, so a short step (the plugin's sample at a lap line, a
+// few ms from a poll) doesn't wobble; with even steps it's the plain curve.
+function curvePos(rows, T, joined, i, f) {
+  const b = rows[i], c = rows[i + 1], h = T[i + 1] - T[i]
+  const [a, ta] = joined[i - 1] ? [rows[i - 1], T[i - 1]] : [b, T[i] - h]
+  const [d, td] = joined[i + 1] ? [rows[i + 2], T[i + 2]] : [c, T[i + 1] + h]
+  const sb = h / (T[i + 1] - ta || 1), sc = h / (td - T[i] || 1)
+  const f2 = f * f, f3 = f2 * f
+  const hermite = k => (2 * f3 - 3 * f2 + 1) * b[k] + (f3 - 2 * f2 + f) * (c[k] - a[k]) * sb +
+    (3 * f2 - 2 * f3) * c[k] + (f3 - f2) * (d[k] - b[k]) * sc
+  return { x: hermite('x'), y: hermite('y'), z: hermite('z') }
+}
+
+// dense curve: index k*SUB is sample k; null between samples with a gap in the data
+function spline(racer, T) {
+  const { rows, joined, stepReset } = racer
   const out = new Array((rows.length - 1) * SUB + 1).fill(null)
   rows.forEach((sample, i) => { if (hasPos(sample)) out[i * SUB] = { x: sample.x, y: sample.y, z: sample.z } })
   for (let i = 0; i + 1 < rows.length; i++) {
-    if (!joined[i]) continue
-    for (let s = 1; s < SUB; s++) out[i * SUB + s] = curvePos(rows, joined, i, s / SUB)
+    if (joined[i]) {
+      for (let s = 1; s < SUB; s++) out[i * SUB + s] = curvePos(rows, T, joined, i, s / SUB)
+    } else if (stepReset[i] && hasPos(rows[i]) && hasPos(rows[i + 1])) {
+      resetCurve(out, i, rows[i], rows[i + 1], stepReset[i], T)
+    }
   }
   return out
+}
+
+// A reset step's points: the line runs from sample i to exactly where the car was taken from, breaks (one null point,
+// at the sub-step nearest the reset), then runs from exactly where it was put down to sample i + 1. Hit tests time a
+// point by its index, so those times are off by up to a sub-step here; at() moves the car by the real reset time.
+function resetCurve(out, i, a, b, reset, T) {
+  const resetFraction = (reset.t - T[i]) / (T[i + 1] - T[i])   // how far through the step the car was put back
+  const lastBefore = clamp(Math.round(resetFraction * SUB) - 1, 0, SUB - 2)   // 0: the line stops at sample i
+  const firstAfter = lastBefore + 2                                            // SUB: it restarts at sample i + 1
+  for (let s = 1; s <= lastBefore; s++) out[i * SUB + s] = lerpPos(a, reset.from, s / lastBefore)
+  for (let s = firstAfter; s < SUB; s++) out[i * SUB + s] = lerpPos(reset.to, b, (s - firstAfter) / (SUB - firstAfter))
 }
 
 // A racer at fractional time tt: position on the curve; speed, time into lap and slip linear between samples;
@@ -145,8 +282,12 @@ export function at(race, racer, tt) {
   const lerp = k => a[k] + (b[k] - a[k]) * f
   // the lap timer resets at the line: past a reset, keep counting from a instead of blending down to b
   const lapTime = b.lap_time_ms >= a.lap_time_ms ? lerp('lap_time_ms') : a.lap_time_ms + (tt - T[i0]) * 1000
-  // across a gap or a reset the car stays put, then jumps at the next sample
-  const pos = i1 === i0 + 1 && racer.joined[i0] ? curvePos(racer.rows, racer.joined, i0, f) : { x: a.x, y: a.y, z: a.z }
+  // across a reset the car is taken off and put down at the reset's time; across a gap it stays put, then jumps at the
+  // next sample
+  const step = i1 === i0 + 1 ? i0 : -1
+  const pos = racer.joined[step] ? curvePos(racer.rows, T, racer.joined, i0, f)
+    : racer.stepReset[step] ? resetStepPos(a, b, racer.stepReset[step], T[i0], T[i1], tt)
+    : { x: a.x, y: a.y, z: a.z }
   const slip = a.slip && b.slip ? a.slip.map((v, k) => v + (b.slip[k] - v) * f) : a.slip
   const position = (f < 0.5 ? a : b).position ?? a.position
   return { ...a, ...pos, position, speed_kmh: lerp('speed_kmh'), lap_time_ms: lapTime, slip }
@@ -185,9 +326,13 @@ export function lapStart(race, racer, L) {
 // Positions are decimeters, slip whole percent per wheel.
 // Version 2 adds per sample `hp` (health, whole percent) and `dmg` (damage per sector, whole percent, in sector
 // order: front left, front right, rear left, rear right, side left, side right, engine, then unnamed ones).
+// Version 3 adds per racer `resets`: [{ t_ms, from, to }], race clock and decimeter positions, seen by the plugin as
+// they happen. Earlier versions have none, and none are shown: guessing them from the samples was too unreliable.
+const DECIMETERS_PER_METER = 10
+const metersOf = ([x, y, z]) => ({ x: x / DECIMETERS_PER_METER, y: y / DECIMETERS_PER_METER, z: z / DECIMETERS_PER_METER })
 export function fromStored(file, raceRow) {
   const version = file?.version
-  if ((version !== 1 && version !== 2) || !Array.isArray(file.t_ms) || !Array.isArray(file.racers)) {
+  if (![1, 2, 3].includes(version) ||!Array.isArray(file.t_ms) || !Array.isArray(file.racers)) {
     throw new Error(`replay format ${version} isn't one this page can read; try reloading for a newer version of the site`)
   }
   const roster = raceRow.results_roster || []
@@ -208,5 +353,50 @@ export function fromStored(file, raceRow) {
       }]
     }),
   }))
-  return { track: [raceRow.variation?.track?.name, raceRow.variation?.name], samples: frames }
+  const resets = file.racers.flatMap((racer, slot) =>
+    (racer.resets ?? []).map(reset => ({ slot, t: reset.t_ms / 1000, from: metersOf(reset.from), to: metersOf(reset.to) })))
+  return { track: [raceRow.variation?.track?.name, raceRow.variation?.name], samples: frames, resets }
+}
+
+// A variation's track route (track_variations.route; its shape in tools/extract-track-routes.py) -> the road for the
+// map: { routes: per route, whether it's a loop, and lines across its safe area (the drivable road) and race area as
+// { left, right } points in meters; finish: the start/finish line across the road, { left, right, forward } with
+// forward the unit (x, z) direction of travel, or null }. The route's sectors are 10-20 m apart, so each edge is run
+// through a curve (ROAD_SUB lines per sector), as roads bend smoothly. null when there's none, or it's a version this
+// page can't read.
+const ROAD_SUB = 6
+export function roadFromRoute(trackRoute) {
+  if (trackRoute?.version !== 1 || !Array.isArray(trackRoute.routes)) return null
+  const lines = (sectors, loop) => {
+    const left = smoothChain(sectors.map(([x, y, z]) => metersOf([x, y, z])), loop)
+    const right = smoothChain(sectors.map(([, , , x, y, z]) => metersOf([x, y, z])), loop)
+    return left.map((p, k) => ({ left: p, right: right[k] }))
+  }
+  const finish = trackRoute.finish
+  return {
+    routes: trackRoute.routes.map(route => ({ loop: !!route.loop, safe: lines(route.safe, route.loop), race: lines(route.race, route.loop) })),
+    finish: finish && {
+      left: metersOf(finish.line.slice(0, 3)),
+      right: metersOf(finish.line.slice(3, 6)),
+      forward: { x: finish.forward[0], z: finish.forward[1] },
+    },
+  }
+}
+
+// Points on a Catmull-Rom curve through a chain of points, ROAD_SUB per segment: a loop's last segment runs back to
+// the first point; an open chain ends at its last point.
+function smoothChain(points, loop) {
+  const n = points.length
+  const at = i => points[loop ? (i + n) % n : clamp(i, 0, n - 1)]
+  const segments = loop ? n : n - 1
+  const out = []
+  for (let i = 0; i < segments; i++) {
+    const a = at(i - 1), b = at(i), c = at(i + 1), d = at(i + 2)
+    for (let s = 0; s < ROAD_SUB; s++) {
+      const f = s / ROAD_SUB
+      out.push({ x: cr(a.x, b.x, c.x, d.x, f), y: cr(a.y, b.y, c.y, d.y, f), z: cr(a.z, b.z, c.z, d.z, f) })
+    }
+  }
+  if (!loop) out.push(points[n - 1])
+  return out
 }

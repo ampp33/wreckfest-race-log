@@ -14,17 +14,31 @@
 // Up / Down tilt and + / - zoom when the map has focus (Left / Right are the page's 5 s skip).
 // Colors come from the canvas's CSS custom properties (--s1, --ramp-lo, ...), so the page's tokens rule.
 import { Deck, OrbitView, OrbitViewport } from '@deck.gl/core'
-import { PathLayer, ScatterplotLayer, TextLayer } from '@deck.gl/layers'
-import { SUB, at, hasPos, maxSlip, gearTxt, clamp, lapCrossings } from './raceReplay.js'
+import { PathLayer, ScatterplotLayer, SolidPolygonLayer, TextLayer } from '@deck.gl/layers'
+import { SUB, at, hasPos, maxSlip, gearTxt, clamp, median, lapCrossings } from './raceReplay.js'
 import flagSvg from '../assets/icons/flag.svg?raw'
 
-// Where the start/finish line is, from every racer's lap crossings: placed at the median crossing point (a mean gets
-// dragged off the road by the odd stray crossing, e.g. a car mid-reset) and turned across the median direction of
-// travel. Cars bunch on the racing line, though, so the median isn't mid-road: the line is then slid across and sized
-// to the band every racer's drawn path covers there. null for a race with no completed laps (point to point).
-const median = xs => { const s = [...xs].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2 }
+// Where the start/finish line is: the game's own (the track's route, race.road.finish) when it's known, as
+// { c: center, dx, dz: unit direction of travel, half: half the line's length across the road }.
+//
+// Otherwise estimated from every racer's lap crossings: placed at the median crossing point (a mean gets dragged off
+// the road by the odd stray crossing, e.g. a car mid-reset) and turned across the median direction of travel. Cars
+// bunch on the racing line, though, so the median isn't mid-road: the line is then slid across and sized to the band
+// every racer's drawn path covers there. null for a race with no completed laps (point to point).
 const quantile = (sorted, f) => sorted[Math.round(f * (sorted.length - 1))]
 export function finishLine(race) {
+  const known = race.road?.finish
+  if (known) {
+    const { left, right, forward } = known
+    const c = { x: (left.x + right.x) / 2, y: (left.y + right.y) / 2, z: (left.z + right.z) / 2 }
+    return { c, dx: forward.x, dz: forward.z, half: Math.hypot(right.x - left.x, right.z - left.z) / 2 }
+  }
+  return estimatedFinishLine(race)
+}
+
+// the estimate measures where cars drove, narrower than the road: widened by this to reach the road's edges
+const ESTIMATE_REACH = 1.8
+function estimatedFinishLine(race) {
   const hits = []
   for (const racer of race.racers) {
     for (const c of lapCrossings(race, racer)) {
@@ -59,7 +73,7 @@ export function finishLine(race) {
   const lo = quantile(band, 0.02), hi = quantile(band, 0.98), mid = (lo + hi) / 2   // 2% trimmed, so one stray path can't stretch it
   c.x += -dz * mid; c.z += dx * mid
   const half = Math.max(4, (hi - lo) / 2 + 1)   // + 1 m: the lines are car centers, the road reaches past them
-  return { c, dx, dz, half }   // center, unit direction of travel, half the road's width there
+  return { c, dx, dz, half: half * ESTIMATE_REACH }
 }
 
 const DEG = 180 / Math.PI
@@ -121,6 +135,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
   let race = null, elevation = 3, finish = null, finishBadges = []   // badges: [[x, y]] on screen, for hover
   let mode = 'free', viewState = null, baseZoom = 0, lastV = null
   let grayKey = '', grayRuns = [], lapKey = '', lapRuns = [], borderRuns = [], resetMarks = []
+  let roadFor = null, roadElevation = null, roadSafe = [], roadRace = [], roadEdges = [], roadSides = []   // rebuilt per race and elevation
 
   // world position: elevation exaggerated, z flipped (the game is left-handed: unflipped, the track renders mirrored)
   const pos = (x, y, z) => [x, y * elevation, -z]
@@ -169,9 +184,17 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
     deck.setProps({ views: new PaddedOrbitView({ orbitAxis: 'Y', fovy: 35, padding: { top, bottom } }) })
   }
   function setView(vs) {
+    const zoomed = vs.zoom !== viewState?.zoom
     viewState = aim(vs)
-    deck.setProps({ viewState })
+    // the racers' lines scale with zoom (lineScale), so a zoom redraws them
+    deck.setProps(zoomed && lastV?.race ? { viewState, layers: layers(lastV) } : { viewState })
   }
+
+  // The racers' lines scale with zoom like the road does, so they don't swamp it zoomed out: the gray band around a path
+  // is LINE_BAND_METERS across (narrower than the narrowest roads, ~10 m), at most its full LINE_BAND_PX up close and at
+  // least MIN_LINE_SCALE of every width far out. An orbit view draws 2^zoom pixels per meter.
+  const LINE_BAND_METERS = 4, LINE_BAND_PX = 14, MIN_LINE_SCALE = 0.25
+  const lineScale = () => clamp(2 ** viewState.zoom * LINE_BAND_METERS / LINE_BAND_PX, MIN_LINE_SCALE, 1)
 
   // ---------------------------------------------------------------- input
   const DOUBLE_MS = 320, DOUBLE_MOVE = 40
@@ -281,13 +304,67 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
   // the dashed ground ring under the track, for a sense of the plane while rotating: RING_DASHES dashes, each 60% of its
   // stretch of the circle
   const RING_DASHES = 64
+  // the road's opacities (0-255) in the page's --road color: clear to see, but see-through so the racers' lines on it
+  // stay what stands out
+  const ROAD_ALPHA = 255, ROAD_RACE_ALPHA = 0, ROAD_EDGE_ALPHA = 255   // trial: solid road, no race-area shade on it
   function groundRing(b) {
     const ringAt = a => { const ang = (a / RING_DASHES) * 2 * Math.PI; return pos(b.cx + Math.cos(ang) * b.rad * 1.08, b.cy - 2, b.cz + Math.sin(ang) * b.rad * 1.08) }
     return Array.from({ length: RING_DASHES }, (_, k) => ({ path: [ringAt(k), ringAt(k + 0.6)] }))
   }
 
+  // The road hides the racers' lines that pass under it (seen from below, or under a bridge): it's depth-tested and
+  // the lines are tested against it. It's seated at the lowest car path over it (raceReplay's seatRoad) and drawn
+  // ROAD_SINK meters lower (on screen, at any elevation), so those lowest lines lie just on top of it, not in it.
+  const ROAD_SINK = 0.3
+  const roadPos = p => { const w = pos(p.x, p.y, p.z); w[1] -= ROAD_SINK; return w }
+
+  // The track's road from its route (race.road): per sector, the quad from its line across the road to the next
+  // sector's (the last back to the first on a loop), for the safe area or the race area; and the safe area's edges.
+  function roadQuads(road, area) {
+    return road.flatMap(route => {
+      const lines = route[area], count = route.loop ? lines.length : lines.length - 1
+      return Array.from({ length: count }, (_, s) => {
+        const a = lines[s], b = lines[(s + 1) % lines.length]
+        return { polygon: [a.left, a.right, b.right, b.left].map(roadPos) }
+      })
+    })
+  }
+  function roadEdgesOf(road) {
+    return road.flatMap(route => ['left', 'right'].map(side => {
+      const path = route.safe.map(line => roadPos(line[side]))
+      return { path: route.loop ? [...path, path[0]] : path }
+    }))
+  }
+  // The road's thickness, so it reads as a slab and not a sheet seen edge-on: a wall ROAD_THICKNESS meters deep (on
+  // screen, at any elevation) down each edge of the drivable area, and across each end of a route that isn't a loop;
+  // and a bottom, closing it, so a stretch of road seen from below (a bank raised above the camera by the elevation
+  // exaggeration) shows its underside rather than both walls and the top through the open slab.
+  const ROAD_THICKNESS = 2
+  function roadSidesOf(road) {
+    const below = p => { const w = roadPos(p); w[1] -= ROAD_THICKNESS; return w }
+    const wall = (p, q) => ({ polygon: [roadPos(p), roadPos(q), below(q), below(p)] })
+    return road.flatMap(route => {
+      const lines = route.safe, count = route.loop ? lines.length : lines.length - 1
+      const sides = Array.from({ length: count }, (_, s) => {
+        const a = lines[s], b = lines[(s + 1) % lines.length]
+        return [wall(a.left, b.left), wall(a.right, b.right)]
+      }).flat()
+      const ends = route.loop ? [] : [wall(lines[0].left, lines[0].right), wall(lines.at(-1).left, lines.at(-1).right)]
+      const bottom = Array.from({ length: count }, (_, s) => {
+        const a = lines[s], b = lines[(s + 1) % lines.length]
+        return { polygon: [a.left, a.right, b.right, b.left].map(below), bottom: true }
+      })
+      return [...sides, ...ends, ...bottom]
+    })
+  }
+
   function layers(v) {
     const racers = v.race.racers
+    if (v.race !== roadFor || v.elevation !== roadElevation) {
+      roadFor = v.race; roadElevation = v.elevation
+      const road = v.race.road?.routes ?? []
+      roadSafe = roadQuads(road, 'safe'); roadRace = roadQuads(road, 'race'); roadEdges = roadEdgesOf(road); roadSides = roadSidesOf(road)
+    }
     // a racer's lines show unless hidden by the viewer, or the racer has quit by the replay time
     const quitBy = r => r.quitAt != null && v.t >= r.quitAt
     const shown = r => !v.hiddenLines.has(r.slot) && !quitBy(r)
@@ -324,9 +401,9 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
         const whole = wholePath(v, r), colored = ri === ci || ri === fi
         if (!shown(r) || (!whole && !colored)) return []
         const onLine = whole ? () => true : onLapPoint(v, r)
-        return r.joined.flatMap((joined, i) => {
-          const from = r.rows[i], to = r.rows[i + 1]
-          if (joined || !hasPos(from) || !hasPos(to) || !(onLine(i * SUB) || onLine((i + 1) * SUB))) return []   // driven, a gap, or off the line
+        return r.stepReset.flatMap((reset, i) => {
+          if (!reset || !(onLine(i * SUB) || onLine((i + 1) * SUB))) return []   // no reset, or off the line
+          const { from, to } = reset
           return [{ ri, p: pos(from.x, from.y, from.z), landing: false }, { ri, p: pos(to.x, to.y, to.z), landing: true }]
         })
       })
@@ -335,9 +412,13 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
     const line = (id, data, props) => new PathLayer({
       id, data, getPath: d => d.path, widthUnits: 'pixels', jointRounded: true, capRounded: true,
       billboard: true,                       // each line faces the camera, so it keeps its width from any angle
-      parameters: { depthCompare: 'always' }, // a flat map: painted in layer order, not by depth
+      // painted in layer order (no depth written, so lines don't hide each other), but hidden behind the road
+      parameters: { depthCompare: 'less-equal', depthWriteEnabled: false },
       ...props,
     })
+    // a racer's line: its widths scaled with zoom (lineScale), never under a pixel
+    const scale = lineScale()
+    const racerLine = (id, data, props) => line(id, data, { widthScale: scale, widthMinPixels: 1, ...props })
     const grid = rgba(token('--grid')), other = rgba(token('--other')), bg = rgba(token('--bg')), onOther = rgba(token('--on-other'))
     // Reset markers, each racer's on top of their own line (which ends at the marker's edge, not across the R) and
     // under every line drawn after it: where the car was taken from, a hollow ring with a gray R; where it was put back,
@@ -354,6 +435,17 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
         updateTriggers: { getColor: [other, onOther] },
       }),
     ]
+    // the road: quads across it, triangulated in 3D (the map's up is y, so a flat 2D triangulation would see each quad
+    // edge-on), writing depth so it hides the lines under it (see ROAD_SINK)
+    const roadColor = rgba(token('--road'))
+    // the road's walls and bottom: its color darkened, the bottom most, so the slab's top, sides and underside read apart
+    const ROAD_SIDE_SHADE = 0.7, ROAD_BOTTOM_SHADE = 0.25
+    const shade = f => roadColor.map((c, i) => (i < 3 ? Math.round(c * f) : 255))
+    const roadSideColor = shade(ROAD_SIDE_SHADE), roadBottomColor = shade(ROAD_BOTTOM_SHADE)
+    const roadArea = (id, data, color) => new SolidPolygonLayer({
+      id, data, getPolygon: d => d.polygon, getFillColor: color, _full3d: true, material: false,
+      parameters: { depthCompare: 'less-equal', depthWriteEnabled: true }, updateTriggers: { getFillColor: [roadColor.join()] },
+    })
     const marksOf = ri => resetMarks.filter(m => m.ri === ri)
     const lapRunsOf = ri => lapRuns.filter(run => run.ri === ri)
     // shortcut: no drop shadow under the colored laps (a translucent wide line darkens wherever it overlaps itself on
@@ -361,15 +453,20 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
     return [
       // the ring: the page's ink a little stronger than its --line rules (.3 vs .18)
       line('ground-ring', groundRing(v.race.bounds), { getColor: rgba(token('--line')).with(3, 77), getWidth: 1, capRounded: false }),
-      line('gray-band', grayRuns, { getColor: grid, getWidth: 14, pickable: true }),
-      line('lap-border', borderRuns, { getColor: grid, getWidth: 14, pickable: true }),
-      line('gray-line', grayRuns, { getColor: rgba(token('--other')), getWidth: 2.5 }),
+      // the road under everything else: the drivable (safe) area, the race area a shade darker inside it, and edges
+      roadArea('road-sides', roadSides, d => (d.bottom ? roadBottomColor : roadSideColor)),
+      roadArea('road-safe', roadSafe, roadColor.with(3, ROAD_ALPHA)),
+      roadArea('road-race', roadRace, roadColor.with(3, ROAD_RACE_ALPHA)),
+      line('road-edges', roadEdges, { getColor: roadColor.with(3, ROAD_EDGE_ALPHA), getWidth: 1.5, updateTriggers: { getColor: [roadColor.join()] } }),
+      racerLine('gray-band', grayRuns, { getColor: grid, getWidth: 14, pickable: true }),
+      racerLine('lap-border', borderRuns, { getColor: grid, getWidth: 14, pickable: true }),
+      racerLine('gray-line', grayRuns, { getColor: rgba(token('--other')), getWidth: 2.5 }),
       ...markers('reset-others', resetMarks.filter(m => m.ri !== ci && m.ri !== fi)),
       // both casings first, so the compare lap (wider) still rims the focus lap where they overlap
-      line('lap-casing', lapRuns, { getColor: bg, getWidth: d => d.width + 3 }),
-      line('lap-compare', lapRunsOf(ci), { getColor: d => d.colors, getWidth: d => d.width, pickable: true }),
+      racerLine('lap-casing', lapRuns, { getColor: bg, getWidth: d => d.width + 3 }),
+      racerLine('lap-compare', lapRunsOf(ci), { getColor: d => d.colors, getWidth: d => d.width, pickable: true }),
       ...markers('reset-compare', marksOf(ci)),
-      line('lap-focus', lapRunsOf(fi), { getColor: d => d.colors, getWidth: d => d.width, pickable: true }),
+      racerLine('lap-focus', lapRunsOf(fi), { getColor: d => d.colors, getWidth: d => d.width, pickable: true }),
       ...markers('reset-focus', marksOf(fi)),
     ]
   }
@@ -379,14 +476,14 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }) {
   // through toScreen(), so it foreshortens and turns with the camera. See-through and over every racing line, so it's
   // always visible without hiding them. Zoomed far out it's scaled up about its center (same shape and perspective)
   // until it's FINISH_MIN_PX across, or it would shrink to nothing.
-  const FINISH_MIN_PX = 40, FINISH_REACH = 1.8, FINISH_SQUARE = 1.2   // reach: × the road's width; square: meters
+  const FINISH_MIN_PX = 40, FINISH_SQUARE = 1.2   // square: meters
   function drawFinish() {
     finishBadges = []
     if (!finish) return
     const { c, dx, dz } = finish, ax = -dz, az = dx   // across the road
     const y = c.y + 0.3                              // a hair above the surface
     const at = (u, w) => toScreen(c.x + ax * u + dx * w, y, c.z + az * u + dz * w)   // u across, w along, meters
-    let half = finish.half * FINISH_REACH
+    let half = finish.half
     const e0 = at(-half, 0), e1 = at(half, 0)
     if (!e0 || !e1) return
     const k = Math.max(1, FINISH_MIN_PX / Math.max(1, Math.hypot(e1[0] - e0[0], e1[1] - e0[1])))
