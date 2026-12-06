@@ -13,7 +13,8 @@ Where the data comes from (all loose files in the install's data folder):
   <level folder>/<level>.scne       the layout's scene, with chunks (tags stored reversed in the file):
     airt  u32 version, u32 route count, then each route's aisc chunk
     aisc  u32 version, u32 sector count, then per sector 10 floats: left xyz, right xyz (meters), safe area from/to,
-          race area from/to (fractions of the way from left to right). The game's AI route, which its minimap is
+          race area from/to (fractions of the way from left to right), then i32 main-route sector it branches off at,
+          i32 sector it rejoins at (both -1 on the main route), u32 0. The game's AI route, which its minimap is
           drawn from; a closed route repeats its first sector at the end
     trcp  u32 version, u32 checkpoint count, then per checkpoint: u16 flags, u8, then 3 points xyz: the gate's center
           and its two ends. The start/finish line is the first checkpoint with no alternate route number in its
@@ -41,6 +42,7 @@ EVENTS_DATA_START = 20       # events.pckd's header has one more u32 than a scen
 SCENE_DATA_START = 16
 LZ4_MIN_MATCH = 4
 SECTOR_FLOATS = 10
+ROUTE_TRAILER_BYTES = 3 * 4  # after an aisc's sectors: i32 main-route sector it leaves at, i32 rejoins at (-1 on the main route), u32 0
 CHECKPOINT_BYTES = 2 + 1 + 9 * 4
 ALT_ROUTE_FLAGS = 0xFF00     # a checkpoint copied onto an alternate route: never the start/finish line
 SAME_POINT_M = 1.0           # a route whose last sector is this close to its first is a closed loop
@@ -139,7 +141,7 @@ def read_routes(data):
         _version, sectors = struct.unpack_from("<II", data, pos + 4)
         pos += 12
         rows = [struct.unpack_from(f"<{SECTOR_FLOATS}f", data, pos + s * SECTOR_FLOATS * 4) for s in range(sectors)]
-        pos += sectors * SECTOR_FLOATS * 4
+        pos += sectors * SECTOR_FLOATS * 4 + ROUTE_TRAILER_BYTES
         loop = len(rows) > 2 and math.dist(rows[0][:3], rows[-1][:3]) < SAME_POINT_M
         routes.append({"loop": loop, "sectors": rows[:-1] if loop else rows})   # a loop's repeated first sector
     return routes

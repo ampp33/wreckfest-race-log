@@ -799,6 +799,7 @@ const card = computed(() => {
       ['Race time', fmtT2(tt)],
       ['Lap', sample.lap],
       ['In lap', sample.lap_time_ms > 0 ? fmtT2(sample.lap_time_ms / 1000) : '—'],
+      ['Total lap', racer.laps[sample.lap - 1] > 0 ? fmtT2(racer.laps[sample.lap - 1] / 1000) : '—'],   // — for a lap not finished
       ['Speed', fmtSpeed(sample.speed_kmh)],
       ['Gear', gearTxt(sample.gear)],
     ],

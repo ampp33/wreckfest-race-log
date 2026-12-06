@@ -339,11 +339,67 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onE
       })
     })
   }
-  function roadEdgesOf(road) {
-    return road.flatMap(route => ['left', 'right'].map(side => {
-      const path = route.safe.map(line => roadPos(line[side]))
-      return { path: route.loop ? [...path, path[0]] : path }
+  // Where routes meet (a branch leaving the main loop and rejoining it) each one's road runs over the other's: the
+  // stretches of an edge that lie on another route's road are left out, so the roads read as one with a fork in it.
+  // Each run is a list of route points (meters), cut where it crosses onto another road.
+  const JOIN_MARGIN = 0.3   // meters inside another road's edges a point must be to count as on it
+  const JOIN_HEIGHT = 3     // meters apart two roads can be in height and still be one surface (not a bridge over it)
+  const JOIN_STEPS = 10     // halvings to find where an edge crosses onto another road
+  const lerpPoint = (p, q, f) => ({ x: p.x + (q.x - p.x) * f, y: p.y + (q.y - p.y) * f, z: p.z + (q.z - p.z) * f })
+  const turn = (a, b, c) => (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x)
+  // each stretch of a route's road between two lines across it: its corners (left, right, next right, next left),
+  // which way they wind, and its box (x, z) padded by JOIN_MARGIN, to skip the far ones fast
+  const quadsOfRoute = route => {
+    const lines = route.safe, count = route.loop ? lines.length : lines.length - 1
+    return Array.from({ length: count }, (_, s) => {
+      const a = lines[s], b = lines[(s + 1) % lines.length], corners = [a.left, a.right, b.right, b.left]
+      const xs = corners.map(c => c.x), zs = corners.map(c => c.z)
+      return { corners, y: corners.reduce((sum, c) => sum + c.y, 0) / 4,
+               winding: Math.sign(turn(a.left, a.right, b.right) + turn(a.left, b.right, b.left)) || 1,
+               minX: Math.min(...xs) - JOIN_MARGIN, maxX: Math.max(...xs) + JOIN_MARGIN,
+               minZ: Math.min(...zs) - JOIN_MARGIN, maxZ: Math.max(...zs) + JOIN_MARGIN }
+    })
+  }
+  // Is p at least `margin` meters inside the quad's road edges (the lines across the road, shared with the next
+  // stretch, always count as inside, or a point on one would fall between two stretches), and at its height?
+  const ROAD_EDGE_SIDES = [1, 3]   // corners k -> k + 1 along the road's right edge and back along its left
+  function inQuad(q, p, margin) {
+    if (p.x < q.minX || p.x > q.maxX || p.z < q.minZ || p.z > q.maxZ || Math.abs(p.y - q.y) > JOIN_HEIGHT) return false
+    return q.corners.every((a, k) => {
+      const b = q.corners[(k + 1) % 4], length = Math.hypot(b.x - a.x, b.z - a.z)
+      const need = ROAD_EDGE_SIDES.includes(k) ? margin : -JOIN_MARGIN
+      return length === 0 || (q.winding * turn(a, b, p)) / length >= need
+    })
+  }
+  function edgeRuns(road) {
+    const quads = road.map(quadsOfRoute)
+    const onOther = (ri, p, margin) => quads.some((qs, rj) => rj !== ri && qs.some(q => inQuad(q, p, margin)))
+    // the point between p (off other roads) and q (on one) where the edge crosses
+    const crossing = (ri, p, q) => {
+      let lo = 0, hi = 1
+      for (let k = 0; k < JOIN_STEPS; k++) { const mid = (lo + hi) / 2; if (onOther(ri, lerpPoint(p, q, mid), JOIN_MARGIN)) hi = mid; else lo = mid }
+      return lerpPoint(p, q, lo)
+    }
+    return road.flatMap((route, ri) => ['left', 'right'].flatMap(side => {
+      const points = route.safe.map(line => line[side])
+      if (route.loop) points.push(points[0])
+      if (road.length === 1) return [points]
+      const runs = []
+      let run = null
+      points.forEach((p, k) => {
+        const prev = points[k - 1]
+        if (onOther(ri, p, JOIN_MARGIN)) {
+          if (run) { run.push(crossing(ri, prev, p)); run = null }
+          return
+        }
+        if (!run) runs.push(run = k > 0 ? [crossing(ri, p, prev)] : [])
+        run.push(p)
+      })
+      return runs.filter(r => r.length > 1)
     }))
+  }
+  function roadEdgesOf(road) {
+    return edgeRuns(road).map(run => ({ path: run.map(roadPos) }))
   }
   // The road's thickness, so it reads as a slab and not a sheet seen edge-on: a wall ROAD_THICKNESS meters deep (on
   // screen, at any elevation) down each edge of the drivable area, and across each end of a route that isn't a loop;
@@ -353,19 +409,20 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onE
   function roadSidesOf(road) {
     const below = p => { const w = roadPos(p); w[1] -= ROAD_THICKNESS; return w }
     const wall = (p, q) => ({ polygon: [roadPos(p), roadPos(q), below(q), below(p)] })
-    return road.flatMap(route => {
+    // the walls follow the edges where they show (edgeRuns); an end on another route's road (a branch rejoining it)
+    // gets no wall across it
+    const sides = edgeRuns(road).flatMap(run => run.slice(1).map((q, k) => wall(run[k], q)))
+    const quads = road.map(quadsOfRoute)
+    const endShows = (ri, line) => !quads.some((qs, rj) => rj !== ri && qs.some(q => inQuad(q, lerpPoint(line.left, line.right, 0.5), -JOIN_MARGIN)))
+    return [...sides, ...road.flatMap((route, ri) => {
       const lines = route.safe, count = route.loop ? lines.length : lines.length - 1
-      const sides = Array.from({ length: count }, (_, s) => {
-        const a = lines[s], b = lines[(s + 1) % lines.length]
-        return [wall(a.left, b.left), wall(a.right, b.right)]
-      }).flat()
-      const ends = route.loop ? [] : [wall(lines[0].left, lines[0].right), wall(lines.at(-1).left, lines.at(-1).right)]
+      const ends = route.loop ? [] : [lines[0], lines.at(-1)].filter(line => endShows(ri, line)).map(line => wall(line.left, line.right))
       const bottom = Array.from({ length: count }, (_, s) => {
         const a = lines[s], b = lines[(s + 1) % lines.length]
         return { polygon: [a.left, a.right, b.right, b.left].map(below), bottom: true }
       })
-      return [...sides, ...ends, ...bottom]
-    })
+      return [...ends, ...bottom]
+    })]
   }
 
   function layers(v) {
