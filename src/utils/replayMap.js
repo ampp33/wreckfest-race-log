@@ -3,13 +3,15 @@
 // labels, the start/finish strip and its badges, the hover and chart rings -- is drawn on a 2D canvas laid over it,
 // placed with deck.gl's own camera after each frame it renders.
 //
-// createReplayMap(canvas, { view, onHover, onTap, onDoubleTap }):
+// createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onLineJump }):
 //   view()  -> what to draw, read fresh on every draw: { race, t, focus, compare, traceMode, inactivePaths, allLaps, highlightAll, scaleMax,
 //              hiddenLines, hiddenDots, labeled, hover, chartMarks: [{ ri, tt, color }], elevation, fmtSpeed (km/h -> text), area: { cx, cy, w, h } }.
 //              Because draw() reads it, wrapping draw() in a Vue watchEffect redraws whenever any of it changes.
 //   onHover(hit, x, y) -> called with { ri, tt } (racer index, exact time) under the mouse, or null.
 //   onTap(hit, x, y) -> a touch tap (once it can't be the first half of a double-tap): the line moment under it, or null.
 //   onDoubleTap(zone) -> a touch double-tap: on the map's 'left' or 'right' sixth (the skip zones), or else 'middle'.
+//   onLineJump(hit) -> a mouse double-click on a line: its moment, { ri, tt }. (Desktop only for now: on touch, a
+//              double-tap plays / pauses or skips.)
 // Camera: deck.gl's orbit controller (drag rotates, shift- or right-drag pans, wheel / pinch zooms, two fingers pan);
 // Up / Down tilt and + / - zoom when the map has focus (Left / Right are the page's 5 s skip).
 // Colors come from the canvas's CSS custom properties (--s1, --ramp-lo, ...), so the page's tokens rule.
@@ -125,7 +127,7 @@ class PaddedOrbitView extends OrbitView {
 
 // onError(err): the map can't run, e.g. the browser couldn't create a WebGL context (hardware acceleration off, GPU
 // blocklisted, or Chrome's GPU process wedged); the map stops drawing after it.
-export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onError }) {
+export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onLineJump, onError }) {
   let failed = false
   // the 2D layer over the map, for the cars, labels, start/finish strip, badges and rings
   const over = document.createElement('canvas')
@@ -266,6 +268,11 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onE
     onAfterRender: () => drawOverlay(),
   })
 
+  // a mouse double-click on a line jumps to its moment
+  canvas.addEventListener('dblclick', e => {
+    const hit = hitOf(deck.pickObject({ x: e.offsetX, y: e.offsetY, radius: 8 }) ?? {})
+    if (hit) onLineJump(hit)
+  })
   // right-drag pans (deck.gl's controller); no context menu, or it opens and takes the drag
   canvas.addEventListener('contextmenu', e => e.preventDefault())
   canvas.addEventListener('keydown', e => {
@@ -406,6 +413,9 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onE
   // and a bottom, closing it, so a stretch of road seen from below (a bank raised above the camera by the elevation
   // exaggeration) shows its underside rather than both walls and the top through the open slab.
   const ROAD_THICKNESS = 2
+  // reset markers: the ring's radius and its R's size (pixels), and the least of that they're drawn at on screen
+  const MARK_RADIUS = 10, MARK_TEXT = 13, MARK_MIN_SCALE = 0.75
+  const MARK_ZOOM_GROWTH = 0.15, MARK_MAX_GROWTH = 1.6   // free view: size added per zoom doubling past home, and the most
   function roadSidesOf(road) {
     const below = p => { const w = roadPos(p); w[1] -= ROAD_THICKNESS; return w }
     const wall = (p, q) => ({ polygon: [roadPos(p), roadPos(q), below(q), below(p)] })
@@ -490,16 +500,26 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onE
     // Reset markers, each racer's on top of their own line (which ends at the marker's edge, not across the R) and
     // under every line drawn after it: where the car was taken from, a hollow ring with a gray R; where it was put back,
     // the inverse, a gray disc with a white R.
+    // deck.gl draws a billboard's pixel size true only at the camera's focal distance (the orbit's center), scaled by
+    // that over the marker's own depth: from the low follow and chase cameras, a marker down the track (2-3x deeper
+    // than the car the camera orbits) shrinks to a speck. The shrink with depth is kept, but each marker is grown back
+    // to at least MARK_MIN_SCALE of its size. In the free view they also grow a little as it zooms in past the home view
+    // (MARK_ZOOM_GROWTH per doubling, up to MARK_MAX_GROWTH), so they keep up with the road and lines growing around them.
+    const vp = deck.getViewports()[0], m = vp?.viewProjectionMatrix
+    const growth = mode === 'free' && viewState ? clamp(1 + MARK_ZOOM_GROWTH * (viewState.zoom - baseZoom), 1, MARK_MAX_GROWTH) : 1
+    const depthScale = p => Math.max(1, MARK_MIN_SCALE * (m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15]) / vp.focalDistance)
+    const markScale = p => growth * (m ? depthScale(p) : 1)
+    const viewKey = m ? m.join() + growth : ''
     const markers = (id, data) => [
       new ScatterplotLayer({
-        id: `${id}-dots`, data, getPosition: d => d.p, radiusUnits: 'pixels', getRadius: 10, billboard: true,
+        id: `${id}-dots`, data, getPosition: d => d.p, radiusUnits: 'pixels', getRadius: d => MARK_RADIUS * markScale(d.p), billboard: true,
         getFillColor: d => (d.landing ? other : bg), stroked: true, getLineColor: other, lineWidthUnits: 'pixels', getLineWidth: 2,
-        parameters: { depthCompare: 'always' }, updateTriggers: { getFillColor: [other, bg] },
+        parameters: { depthCompare: 'always' }, updateTriggers: { getFillColor: [other, bg], getRadius: viewKey },
       }),
       new TextLayer({
-        id: `${id}-r`, data, getPosition: d => d.p, getText: () => 'R', characterSet: ['R'], getSize: 13,
+        id: `${id}-r`, data, getPosition: d => d.p, getText: () => 'R', characterSet: ['R'], getSize: d => MARK_TEXT * markScale(d.p),
         fontFamily: token('--body'), fontWeight: 700, getColor: d => (d.landing ? onOther : other), parameters: { depthCompare: 'always' },
-        updateTriggers: { getColor: [other, onOther] },
+        updateTriggers: { getColor: [other, onOther], getSize: viewKey },
       }),
     ]
     // the road: quads across it, triangulated in 3D (the map's up is y, so a flat 2D triangulation would see each quad

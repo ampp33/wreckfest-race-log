@@ -246,6 +246,7 @@
         <dt>Shift-drag</dt><dd>Pan</dd>
         <dt>Scroll</dt><dd>Zoom</dd>
         <dt>Hover a line</dt><dd>That moment's details</dd>
+        <dt>Double-click a line</dt><dd>Jump to that moment</dd>
         <dt>Space</dt><dd>Play / pause</dd>
         <dt class="arrows" aria-label="Left / Right arrow keys"><ArrowIcon /> / <ArrowIcon right /></dt><dd>Back / forward 5 s</dd>
         <dt>Double-click</dt><dd>A panel's title puts it back</dd>
@@ -593,6 +594,11 @@ function onDoubleTap(zone) {
   tapFxTimer = setTimeout(() => { tapFx.value = null }, 750)
 }
 // a tap on the map: a line shows its moment; otherwise it closes an open card, or else (compact) toggles full screen
+// a double-click on a line (desktop only): the replay jumps to that moment (and so that lap)
+function onLineJump(hit) {
+  t.value = clamp(hit.tt, 0, end.value)
+  onHover(null)
+}
 function onMapTap(hit, x, y) {
   if (hit) onHover(hit, x, y)
   else if (hover.value) onHover(null)
@@ -972,7 +978,7 @@ const barsResized = new ResizeObserver(() => layout())
 
 onMounted(() => {
   fit()
-  map = createReplayMap(canvas.value, { view, onHover, onTap: onMapTap, onDoubleTap, onError: () => { mapError.value = NO_3D_GRAPHICS } })
+  map = createReplayMap(canvas.value, { view, onHover, onTap: onMapTap, onDoubleTap, onLineJump, onError: () => { mapError.value = NO_3D_GRAPHICS } })
   compactQuery.addEventListener('change', onCompactChange)
   stopDrawing = watchEffect(() => { void prefsStore.darkMode; map.draw() })   // draw() reads view(), so any change it shows redraws; plus theme flips
   barsResized.observe(bar.value)

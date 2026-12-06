@@ -150,9 +150,13 @@ function joinBranches(routes) {
 // A line's height and bank from the car points near it, each { u: across the road, v: along it, y: up } in meters
 // from the line's center: the plane y = height + bank·u + slope·v through them, so a hill's points, mostly from one
 // side of a line where cars are few, don't pull it toward that side's height. The bank is measured only when the cars
-// covered MIN_BANK_SPREAD of the road's width (else the route's own), the slope only when they spread MIN_SLOPE_SPREAD
-// along it (else flat).
-const MIN_SLOPE_SPREAD = 4    // meters along the road the points must cover to measure its slope
+// covered MIN_BANK_SPREAD of the road's width with points at least FIT_SIDE_REACH both left and right of its center
+// (else the route's own), the slope only when there are points FIT_SIDE_REACH both behind and ahead of the line (else
+// flat): so the line's center height is read between the points, never run out past them, which from a few bouncing
+// cars all on one side swings it a meter or more off them (Mudford's Mud Oval: a 0.28 bank read from cars 4-8 m right
+// of center put the center 1.4 m under them). Fitted slopes beyond MAX_SLOPE are noise too.
+const FIT_SIDE_REACH = 2      // meters each side of a line's center (across, for the bank; along, for the slope) its points must reach
+const MAX_SLOPE = 0.6         // rise per meter along: Clayridge's steepest leg is about 0.5
 function fitPlane(pts, routeBank) {
   const average = key => pts.reduce((s, p) => s + p[key], 0) / pts.length
   const mean = { u: average('u'), v: average('v'), y: average('y') }
@@ -160,13 +164,17 @@ function fitPlane(pts, routeBank) {
   const sum = (a, b) => pts.reduce((s, p) => s + (p[a] - mean[a]) * (p[b] - mean[b]), 0)
   const uu = sum('u', 'u'), vv = sum('v', 'v'), uv = sum('u', 'v'), uy = sum('u', 'y'), vy = sum('v', 'y')
   const spread = key => Math.max(...pts.map(p => p[key])) - Math.min(...pts.map(p => p[key]))
-  const hasBank = spread('u') >= MIN_BANK_SPREAD, hasSlope = spread('v') >= MIN_SLOPE_SPREAD
+  const along = pts.map(p => p.v)
+  const acrossRoad = pts.map(p => p.u)
+  const reachesBothSides = offsets => Math.min(...offsets) <= -FIT_SIDE_REACH && Math.max(...offsets) >= FIT_SIDE_REACH
+  const hasBank = spread('u') >= MIN_BANK_SPREAD && reachesBothSides(acrossRoad)
+  const hasSlope = reachesBothSides(along)
   // the bank: with the slope fitted alongside it (least squares on both), or alone
   const both = uu * vv - uv * uv
   const fittedBank = hasSlope && both > 0 ? (uy * vv - vy * uv) / both : uy / uu
   const bank = hasBank ? clamp(fittedBank, -MAX_BANK, MAX_BANK) : routeBank
   // the slope, for that bank: what's left of the points' rise along the road
-  const slope = hasSlope ? (vy - bank * uv) / vv : 0
+  const slope = hasSlope ? clamp((vy - bank * uv) / vv, -MAX_SLOPE, MAX_SLOPE) : 0
   return { height: mean.y - bank * mean.u - slope * mean.v, bank }   // height at the line's center
 }
 
