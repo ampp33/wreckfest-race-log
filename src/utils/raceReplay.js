@@ -56,7 +56,8 @@ export function buildRace(data) {
     const lastSeen = racer.rows.findLastIndex(hasPos)
     racer.quitAt = racer.quit ? T[lastSeen + 1] ?? T[lastSeen] ?? 0 : null
     racer.dense = spline(racer, T)
-    racer.laps = lapCrossings(race, racer).map(c => c.lapMs)
+    // a stored replay's own lap times: its samples end before the finish line, so crossings never see the last lap
+    racer.laps = data.laps?.[racer.slot] ?? lapCrossings(race, racer).map(c => c.lapMs)
   }
   race.bounds = trackBounds(racers)
   if (race.road) race.road = seatRoad(race.road, racers)
@@ -437,7 +438,7 @@ export function fromStored(file, raceRow) {
   }))
   const resets = file.racers.flatMap((racer, slot) =>
     (racer.resets ?? []).map(reset => ({ slot, t: reset.t_ms / 1000, from: metersOf(reset.from), to: metersOf(reset.to) })))
-  return { track: [raceRow.variation?.track?.name, raceRow.variation?.name], samples: frames, resets }
+  return { track: [raceRow.variation?.track?.name, raceRow.variation?.name], samples: frames, resets, laps: file.racers.map(racer => racer.laps_ms) }
 }
 
 // A variation's track route (track_variations.route; its shape in tools/extract-track-routes.py) -> the road for the

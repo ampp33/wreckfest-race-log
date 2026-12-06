@@ -148,26 +148,7 @@
 
       <section v-if="hasLapTimes" class="mt-8 bg-brand-bg dark:bg-brand-surface-dark border border-brand-border dark:border-brand-border-dark p-5 sm:p-7">
         <div class="ov text-brand-muted dark:text-brand-muted-dark">Lap times</div>
-        <!-- Bars rise from a baseline below the quickest lap, so taller = slower. -->
-        <div class="relative h-60 mt-10 mb-8 ml-12">
-          <div
-            v-for="t in lapChart.ticks"
-            :key="t.ms"
-            class="absolute inset-x-0 border-t border-brand-border dark:border-brand-border-dark"
-            :style="{ top: t.top }"
-          >
-            <span class="absolute -left-12 -top-2 text-[11px] tabular text-brand-muted dark:text-brand-muted-dark">{{ t.label }}</span>
-          </div>
-          <div class="absolute inset-0 flex">
-            <div v-for="b in lapChart.bars" :key="b.n" class="relative flex-1 flex flex-col justify-end items-center">
-              <template v-if="b.ms != null">
-                <span class="text-xs font-bold tabular mb-1 whitespace-nowrap" :class="b.best ? 'text-brand-accent dark:text-brand-accent-dark' : 'text-brand-text dark:text-brand-text-dark'">{{ b.label }}</span>
-                <span class="w-3/5 max-w-24" :class="b.best ? 'bg-brand-accent dark:bg-brand-accent-dark' : 'bg-brand-strong dark:bg-brand-strong-dark'" :style="{ height: b.height }"></span>
-              </template>
-              <span class="absolute top-full mt-2 text-[11px] text-brand-muted dark:text-brand-muted-dark whitespace-nowrap">Lap {{ b.n }}</span>
-            </div>
-          </div>
-        </div>
+        <LapSplitsChart :lap-times="race.lap_times_ms" class="mt-4 !h-60" />
       </section>
     </template>
   </div>
@@ -178,6 +159,7 @@ import { ref, computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import PartsBadge from '../components/PartsBadge.vue'
 import ServerName from '../components/ServerName.vue'
+import LapSplitsChart from '../components/LapSplitsChart.vue'
 import cameraIcon from '../assets/icons/camera.svg?raw'
 import { getRace } from '../services/raceService.js'
 import { formatMsToTime, formatDelta } from '../utils/timeFormat.js'
@@ -244,29 +226,6 @@ const fastestLapMs = computed(() => {
   const times = roster.value.map(r => r.best_lap_ms).filter(ms => ms > 0)
   return times.length ? Math.min(...times) : null
 })
-// Bar heights as a % of the chart: the axis starts well below the quickest
-// lap (so it still has a visible bar) and tops out just above the slowest.
-const TICK_STEPS = [500, 1000, 2000, 5000, 10000, 15000, 30000, 60000]
-const lapChart = computed(() => {
-  const laps = race.value.lap_times_ms.map(ms => (ms > 0 ? Number(ms) : null))
-  const times = laps.filter(ms => ms != null)
-  const min = Math.min(...times), max = Math.max(...times)
-  const span = Math.max(max - min, min * 0.05) // all-equal laps still get a scale
-  const hi = max + span * 0.15
-  // Round gridlines: the smallest step giving at most 4 of them, the axis
-  // starting on one.
-  const rough = Math.max(0, min - span * 0.6)
-  const step = TICK_STEPS.find(s => (hi - Math.floor(rough / s) * s) / s <= 4) ?? 60000
-  const lo = Math.floor(rough / step) * step
-  const pct = ms => ((ms - lo) / (hi - lo)) * 100
-  const ticks = []
-  for (let ms = lo; ms < hi; ms += step) ticks.push({ ms, top: `${100 - pct(ms)}%`, label: formatMsToTime(ms).replace(/\.000$/, '') })
-  return {
-    bars: laps.map((ms, i) => ({ n: i + 1, ms, best: ms === min, label: ms != null ? formatMsToTime(ms) : '', height: ms != null ? `${pct(ms)}%` : 0 })),
-    ticks
-  }
-})
-
 // The driver's own roster entry. races.place is text, roster positions are numbers.
 function isMe(r) {
   return r.position != null && String(r.position) === String(race.value.place)
