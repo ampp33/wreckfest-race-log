@@ -4,7 +4,7 @@
 // placed with deck.gl's own camera after each frame it renders.
 //
 // createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onLineJump }):
-//   view()  -> what to draw, read fresh on every draw: { race, t, focus, compare, traceMode, inactivePaths, allLaps, highlightAll, scaleMax,
+//   view()  -> what to draw, read fresh on every draw: { race, t, focus, compare, spotlight (a slot to magnify), traceMode, inactivePaths, allLaps, highlightAll, scaleMax,
 //              hiddenLines, hiddenDots, labeled, hover, chartMarks: [{ ri, tt, color }], elevation, fmtSpeed (km/h -> text), area: { cx, cy, w, h } }.
 //              Because draw() reads it, wrapping draw() in a Vue watchEffect redraws whenever any of it changes.
 //   onHover(hit, x, y) -> called with { ri, tt } (racer index, exact time) under the mouse, or null.
@@ -623,12 +623,33 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     if (flag.img.complete) ctx.drawImage(flag.img, x - 8.5, y - 8, 16, 16)
   }
 
+  // the spotlit racer's dot (hovered in the roster) eases up to SPOTLIGHT_SCALE, and back down, over SPOTLIGHT_MS
+  const SPOTLIGHT_SCALE = 2.2, SPOTLIGHT_MS = 150, MAX_FRAME_MS = 34
+  const dotScale = new Map()   // slot -> the size its dot is drawn at now, 1 = normal
+  const scaleOf = racer => dotScale.get(racer.slot) ?? 1
+  let lastStepAt = 0, stepFrame = 0
+  function stepDotScales(v) {
+    const now = performance.now()
+    const elapsed = Math.min(now - lastStepAt, MAX_FRAME_MS)   // capped, so the first frame after an idle spell doesn't jump
+    lastStepAt = now
+    const step = (elapsed / SPOTLIGHT_MS) * (SPOTLIGHT_SCALE - 1)
+    let moving = false
+    for (const racer of v.race.racers) {
+      const target = racer.slot === v.spotlight ? SPOTLIGHT_SCALE : 1, current = scaleOf(racer)
+      const next = current < target ? Math.min(target, current + step) : Math.max(target, current - step)
+      dotScale.set(racer.slot, next)
+      if (next !== target) moving = true
+    }
+    // keep drawing while a dot is still growing or shrinking, even when the replay is paused
+    if (moving && !stepFrame) stepFrame = requestAnimationFrame(() => { stepFrame = 0; drawOverlay() })
+  }
+
   function drawCar(v, racer, colors) {
     if (v.hiddenDots?.has(racer.slot)) return   // and with it, the label
     const sample = at(v.race, racer, v.t)
     if (!hasPos(sample)) return
     const role = racer.slot === v.focus ? '--s1' : racer.slot === v.compare ? '--s2' : '--other'
-    const rad = role === '--other' ? 11 : 14
+    const rad = (role === '--other' ? 11 : 14) * scaleOf(racer)
     const p = toScreen(sample.x, sample.y, sample.z)
     if (!p) return
     const [x, y] = p
@@ -689,7 +710,8 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     for (const m of v.chartMarks ?? []) ring(v, m.ri, m.tt, token(m.color), true)
     // cars, focus and compare last so they sit on top
     const colors = { ground: token('--bg'), fg: token('--fg'), muted: token('--muted'), font: token('--body') }
-    const rank = racer => (racer.slot === v.focus ? 2 : racer.slot === v.compare ? 1 : 0)
+    stepDotScales(v)
+    const rank = racer => (scaleOf(racer) > 1 ? 3 : racer.slot === v.focus ? 2 : racer.slot === v.compare ? 1 : 0)
     ;[...v.race.racers].sort((a, b) => rank(a) - rank(b)).forEach(racer => drawCar(v, racer, colors))
     for (const b of finishBadges) drawFinishBadge(colors, b)
   }

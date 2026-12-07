@@ -110,7 +110,8 @@
         <tbody v-if="vis.timing">
           <template v-for="{ racer, sample } in timingRows" :key="racer.slot">
           <tr tabindex="0" title="Focus this driver"
-              :class="{ focus: racer.slot === focus, compare: racer.slot === compare }" @click="followRacer(racer.slot)" @keydown.enter="followRacer(racer.slot)">
+              :class="{ focus: racer.slot === focus, compare: racer.slot === compare }" @click="followRacer(racer.slot)" @keydown.enter="followRacer(racer.slot)"
+              @mouseenter="spotlight = racer.slot" @mouseleave="spotlight = null">
             <td class="pos">{{ sample.position }}</td>
             <td class="ge"><div class="driver"><div><div><span v-if="racer.ai" class="font-bold text-green-600" title="AI driver">*</span>{{ racer.name }}</div><div class="car">{{ carTxt(racer.car) }}</div></div></div></td>
             <td class="n g">{{ sample.lap }}</td>
@@ -475,6 +476,7 @@ const NO_3D_GRAPHICS = "Your browser couldn't start 3D graphics (WebGL), which t
   'your graphics driver or try another browser.'
 const t = ref(0), playing = ref(false), speed = ref(1)
 const focus = ref(null), compare = ref(null)   // slots
+const spotlight = ref(null)   // slot of the roster row under the pointer: its dot is drawn bigger
 const traceMode = ref('slip')
 // which paths the map draws besides the focus/compare racers' current laps:
 // inactive = everyone else's whole path in gray (which also outlines the track),
@@ -792,7 +794,7 @@ function viewArea() {
   return { cx: w / 2, cy: (top + bottom) / 2, w, h: Math.max(160, bottom - top) }
 }
 const view = () => ({
-  race: race.value, t: t.value, focus: focus.value, compare: compare.value, traceMode: traceMode.value,
+  race: race.value, t: t.value, focus: focus.value, compare: compare.value, spotlight: spotlight.value, traceMode: traceMode.value,
   scaleMax: scaleMax[traceMode.value], hiddenLines, hiddenDots, labeled, hover: hover.value, chartMarks: chartMarks.value,
   inactivePaths: paths.inactive, allLaps: paths.allLaps, highlightAll: paths.highlightAll, elevation: elevation.value, fmtSpeed, area: viewArea(),
 })
