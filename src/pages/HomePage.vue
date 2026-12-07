@@ -134,7 +134,7 @@
             <h2 class="font-body font-bold text-[18px] leading-none tracking-tightest text-brand-text dark:text-brand-text-dark mb-2">See what everyone's logging.</h2>
             <p class="font-body text-[14px] text-brand-muted dark:text-brand-muted-dark max-w-3xl mb-3">No account needed. Check out the leaderboards for who's raced the most and the fastest lap on every track, or browse everyone's races to see what people have been logging.</p>
             <div class="flex flex-wrap gap-x-6 gap-y-2">
-              <router-link to="/community/leaderboard" class="ov text-brand-accent dark:text-brand-accent-dark hover:underline">See the leaderboards →</router-link>
+              <router-link to="/community" class="ov text-brand-accent dark:text-brand-accent-dark hover:underline">See the leaderboards →</router-link>
               <router-link to="/community/races" class="ov text-brand-accent dark:text-brand-accent-dark hover:underline">Browse races →</router-link>
             </div>
           </div>

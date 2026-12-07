@@ -2,7 +2,7 @@
   <div class="wide-table-page max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-10">
     <ScopeKicker />
     <h1 class="font-heading font-normal tracking-normal leading-none text-display-lg text-brand-text dark:text-brand-text-dark mb-1">
-      Leader<em class="signal">boards</em>
+      <em class="signal">Community</em>
     </h1>
     <p class="font-body text-[15px] leading-relaxed text-brand-secondary dark:text-brand-secondary-dark mb-10 max-w-2xl">
       Who's logged the most racing, and the fastest lap anyone has set on every track.
@@ -239,7 +239,7 @@ import chevronDownIcon from '../assets/icons/chevron-down-outline.svg?raw'
 import openIcon from '../assets/icons/open.svg?raw'
 
 export default {
-  name: 'LeaderboardPage',
+  name: 'CommunityPage',
   components: { PerformanceIndexBadge, ScopeKicker, ServerName },
   data() {
     return {

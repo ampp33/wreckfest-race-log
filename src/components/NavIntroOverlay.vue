@@ -69,10 +69,10 @@
             </ul>
             <p class="font-body text-[15px] sm:text-[16px] leading-relaxed text-white/90 mt-4">
               <template v-if="isDesktop">
-                <b class="text-white">The links beside it are the views</b> for that scope — Leaderboard, Tracks, Races, Stats.
+                <b class="text-white">The links beside it are the views</b> for that scope — Community, Tracks, Races, Stats.
               </template>
               <template v-else>
-                <b class="text-white">The menu button lists the views</b> of those races — Leaderboard, Tracks, Races, Stats.
+                <b class="text-white">The menu button lists the views</b> of those races — Community, Tracks, Races, Stats.
               </template>
               Switch the scope and you stay on the same view, but the data will change.
             </p>

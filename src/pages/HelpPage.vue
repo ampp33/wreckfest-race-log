@@ -50,7 +50,7 @@
           <ul class="font-body text-[15px] leading-relaxed text-brand-secondary dark:text-brand-secondary-dark space-y-1.5 mb-6 max-w-2xl">
             <li><b class="text-brand-text dark:text-brand-text-dark">Whose races</b> — the first icon. Everyone, your own log, a driver you've looked at lately, or find one by name. Clicking a driver's name anywhere opens their log too.</li>
             <li><b class="text-brand-text dark:text-brand-text-dark">Car class</b> — the icon beside it. All, D, C, B or A narrows leaderboards, tracks, races and stats to that class, and stays picked until you change it.</li>
-            <li><b class="text-brand-text dark:text-brand-text-dark">The view</b> — Leaderboard, Tracks, Races, Stats, and Profile on your own log. Switch whose races and you stay on the same view.</li>
+            <li><b class="text-brand-text dark:text-brand-text-dark">The view</b> — Community, Tracks, Races, Stats, and Profile on your own log. Switch whose races and you stay on the same view.</li>
           </ul>
           <p class="font-body text-[15px] leading-relaxed text-brand-muted dark:text-brand-muted-dark mb-6 max-w-2xl">
             Rather keep your races to yourself? Make them private in <router-link to="/settings/profile" class="text-brand-accent dark:text-brand-accent-dark hover:underline">Profile settings</router-link>. Notes, map annotations, goals and API keys are always yours alone.
@@ -140,8 +140,8 @@
           </div>
         </section>
 
-        <section id="leaderboard" class="scroll-mt-8">
-          <h2 class="font-body font-bold text-[22px] tracking-tightest text-brand-text dark:text-brand-text-dark rule-top pt-3 mb-3">Leaderboard</h2>
+        <section id="community" class="scroll-mt-8">
+          <h2 class="font-body font-bold text-[22px] tracking-tightest text-brand-text dark:text-brand-text-dark rule-top pt-3 mb-3">Community</h2>
           <p class="font-body text-[16px] leading-relaxed text-brand-secondary dark:text-brand-secondary-dark mb-5 max-w-2xl">
             <b class="text-brand-text dark:text-brand-text-dark">Most races</b> ranks drivers by how much they've logged; <b class="text-brand-text dark:text-brand-text-dark">Fastest laps</b> lists the quickest lap anyone has set on every track and variation — narrow it to one vehicle with the dropdown, or to one class with the class icon up top. Only races logged by the telemetry plugin count, and a clicking driver's name opens their log.
           </p>
@@ -311,7 +311,7 @@ export default {
         { id: 'nav',         label: 'Top menu' },
         { id: 'shortcuts',   label: 'Shortcuts' },
         { id: 'telemetry',   label: 'Telemetry' },
-        { id: 'leaderboard', label: 'Leaderboard' },
+        { id: 'community', label: 'Community' },
         { id: 'races',       label: 'Races page' },
         { id: 'track',       label: 'Track page' },
         { id: 'track-notes', label: 'Notes', sub: true },

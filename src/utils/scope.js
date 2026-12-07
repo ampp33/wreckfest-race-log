@@ -25,12 +25,12 @@ function scopePrefix(scope, myId) {
   return `/${scope.kind === 'you' ? myId : scope.userId}`
 }
 
-// The pages a scope has, in nav order. Leaderboard and Users are always everyone's, so
+// The pages a scope has, in nav order. Community and Users are always everyone's, so
 // they show in every scope and following one resets the scope to everyone.
 export function scopeViews(scope, myId) {
   const prefix = scopePrefix(scope, myId)
   return [
-    { key: 'leaderboard', label: 'Leaderboard', to: '/community/leaderboard' },
+    { key: 'community', label: 'Community', to: '/community' },
     { key: 'users', label: 'Users', to: '/community/users' },
     { key: 'tracks', label: 'Tracks', to: `${prefix}/tracks` },
     { key: 'races', label: 'Races', to: `${prefix}/races` },
@@ -42,7 +42,7 @@ export function scopeViews(scope, myId) {
 // Tracks.
 export function viewOfRoute(route) {
   const name = typeof route.name === 'string' ? route.name : ''
-  if (name === 'community-leaderboard') return 'leaderboard'
+  if (name === 'community') return 'community'
   if (name === 'community-users') return 'users'
   if (name.endsWith('-track-detail') || name.endsWith('-tracks')) return 'tracks'
   if (name.endsWith('-races')) return 'races'
@@ -59,7 +59,7 @@ export function pathForScope(route, scope, myId) {
     return `${prefix}/track/${route.params.trackSlug}/${route.params.variationSlug}`
   }
   if (view === 'tracks' || view === 'races' || view === 'stats') return `${prefix}/${view}`
-  if (view === 'leaderboard' && scope.kind === 'everyone') return '/community/leaderboard'
+  if (view === 'community' && scope.kind === 'everyone') return '/community'
   if (view === 'users' && scope.kind === 'everyone') return '/community/users'
   return `${prefix}/races`
 }

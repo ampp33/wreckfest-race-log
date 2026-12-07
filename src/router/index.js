@@ -21,7 +21,7 @@ const HelpPage = () => import('../pages/HelpPage.vue')
 const NewsPage = () => import('../pages/NewsPage.vue')
 const NotificationsPage = () => import('../pages/NotificationsPage.vue')
 const AdminNotificationsPage = () => import('../pages/AdminNotificationsPage.vue')
-const LeaderboardPage = () => import('../pages/LeaderboardPage.vue')
+const CommunityPage = () => import('../pages/CommunityPage.vue')
 const CommunityUsersPage = () => import('../pages/CommunityUsersPage.vue')
 const CommunityStatsPage = () => import('../pages/CommunityStatsPage.vue')
 const RaceReplayPage = () => import('../pages/RaceReplayPage.vue')
@@ -34,7 +34,7 @@ const DRIVER = '/:userId([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F
 // Where a signed-in user lands: after sign-in, from "/", and off pages they
 // aren't allowed on. Drivers with no plugin races yet go set up the plugin.
 export function signedInHomeRoute() {
-  return { name: authStore.needsPlugin ? 'telemetry' : 'community-leaderboard' }
+  return { name: authStore.needsPlugin ? 'telemetry' : 'community' }
 }
 
 // Pre-namespace URLs (/races, /track/a/b, ...) from bookmarks and old links:
@@ -63,7 +63,7 @@ const routes = [
 
   // Community: every public driver's races. Same components as a driver's
   // pages, switched into community mode by meta.scope.
-  { path: '/community/leaderboard', name: 'community-leaderboard', component: LeaderboardPage, meta: { public: true, scope: 'community' } },
+  { path: '/community', name: 'community', component: CommunityPage, meta: { public: true, scope: 'community' } },
   { path: '/community/users', name: 'community-users', component: CommunityUsersPage, meta: { public: true, scope: 'community' } },
   { path: '/community/stats', name: 'community-stats', component: CommunityStatsPage, meta: { public: true, scope: 'community' } },
   { path: '/community/tracks', name: 'community-tracks', component: TrackListPage, meta: { public: true, scope: 'community' } },

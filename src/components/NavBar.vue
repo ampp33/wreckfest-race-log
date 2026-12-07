@@ -479,7 +479,7 @@ export default {
     // Same place sign-in lands (router's signedInHomeRoute); the landing
     // page when signed out.
     homePath() {
-      return this.auth.user ? '/community/leaderboard' : '/'
+      return this.auth.user ? '/community' : '/'
     },
     myId() {
       return this.auth.user?.id ?? null
