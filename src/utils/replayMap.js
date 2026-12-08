@@ -137,7 +137,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
   const ctx = over.getContext('2d')
   const token = name => getComputedStyle(canvas).getPropertyValue(name).trim()
 
-  let race = null, elevation = 3, finish = null, finishBadges = []   // badges: [[x, y]] on screen, for hover
+  let race = null, elevation = 1, finish = null, finishBadges = []   // badges: [[x, y]] on screen, for hover
   let mode = 'free', viewState = null, baseZoom = 0, lastV = null
   let grayKey = '', grayRuns = [], lapKey = '', lapRuns = [], borderRuns = [], resetMarks = []
   let roadFor = null, roadElevation = null, roadSafe = [], roadRace = [], roadEdges = [], roadSides = []   // rebuilt per race and elevation
@@ -311,10 +311,12 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
   // Inactive racer paths.
   const wholePath = (v, racer) => (racer.slot === v.focus || racer.slot === v.compare ? v.allLaps || v.highlightAll : v.inactivePaths)
   // Is point j on the colored stretch? Every point with Color all laps on; otherwise the lap the racer is on at the
-  // replay time. A segment counts by either end, which keeps the line joined across the start/finish line.
+  // replay time. A segment counts by either end, which keeps the line joined across the start/finish line -- unless
+  // its end is the plugin's sample exactly at the line (time into lap 0), so the lap starts and ends on the line.
   function onLapPoint(v, racer) {
     if (v.highlightAll) return () => true
-    const lap = at(v.race, racer, v.t)?.lap, on = i => racer.rows[i]?.lap === lap || racer.rows[i + 1]?.lap === lap
+    const lap = at(v.race, racer, v.t)?.lap, rows = racer.rows
+    const on = i => rows[i]?.lap === lap || (rows[i + 1]?.lap === lap && rows[i + 1].lap_time_ms !== 0)
     return j => (j > 0 && on(Math.floor((j - 1) / SUB))) || on(Math.floor(j / SUB))
   }
 

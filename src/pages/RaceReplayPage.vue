@@ -487,7 +487,7 @@ const classOf = racer => { const [letter, ...rest] = String(roster.value[racer.s
 const tuneTxt = t => { const v = t && [t.suspension, t.gear_ratio, t.differential, t.brake_balance]; return v && !v.some(x => x == null) ? v.join('') : '—' }
 // Fixed color scales, never derived from the race, so a color means the same value in every race.
 const scaleMax = reactive({ slip: 0.5, speed: 200 })
-const elevation = ref(3), camMode = ref('free')
+const elevation = ref(1), camMode = ref('free')
 const shift = ref(0)              // seconds added to the compare racer's times, on the charts only
 const hover = ref(null)           // { ri, tt, x, y }: racer index + exact time under the pointer on the map
 const chartT = ref(null)          // race time under the pointer on a chart, marked on the map
