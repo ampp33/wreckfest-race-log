@@ -60,7 +60,8 @@
             <span class="w-5 h-5 inline-block" v-html="closeIcon"></span>
           </button>
         </div>
-        <div class="flex-1 overflow-y-auto divide-y divide-brand-border dark:divide-brand-border-dark">
+        <!-- The headings are shared with the desktop popups, so the drawer makes them bolder and shades them from out here -->
+        <div class="flex-1 overflow-y-auto [&_.filter-heading]:font-bold [&_.filter-heading]:bg-brand-accent/10 dark:[&_.filter-heading]:bg-brand-accent-dark/15 [&_.filter-heading]:text-brand-accent dark:[&_.filter-heading]:text-brand-accent-dark divide-y divide-brand-border dark:divide-brand-border-dark">
           <slot />
         </div>
       </div>

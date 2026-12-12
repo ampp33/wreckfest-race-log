@@ -23,7 +23,8 @@
         <!-- Same fields, in the same order, as the desktop table columns —
              each gated by the same column-visibility picker so a card shows
              only what the table would, instead of always showing everything. -->
-        <div class="grid grid-cols-3 gap-x-3 gap-y-3 mt-3 text-sm">
+        <!-- min-content, not Tailwind's minmax(0,1fr): the parts squares can't wrap, so their column has to grow to fit them -->
+        <div class="grid grid-cols-[repeat(3,minmax(min-content,1fr))] gap-x-3 gap-y-3 mt-3 text-sm">
           <div v-if="isColVisible('pi')">
             <div class="ov text-brand-accent dark:text-brand-accent-dark">Class (PI)</div>
             <div><PerformanceIndexBadge :value="race.performance_index" /></div>

@@ -1,6 +1,6 @@
 <template>
   <div class="flex flex-col">
-    <div class="px-3 py-2 text-xs font-semibold uppercase tracking-wide text-brand-muted dark:text-brand-muted-dark border-b border-brand-border dark:border-brand-border-dark shrink-0">
+    <div class="filter-heading px-3 py-2 text-xs font-semibold uppercase tracking-wide text-brand-muted dark:text-brand-muted-dark border-b border-brand-border dark:border-brand-border-dark shrink-0">
       Sort by
     </div>
     <div class="flex-1 min-h-0 max-h-56 overflow-y-auto py-1">
