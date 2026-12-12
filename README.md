@@ -73,6 +73,13 @@ Documentation for working on the codebase:
 Vite, backed by Supabase (Postgres + Auth), deployed as a static site to GitHub
 Pages by GitHub Actions. There is no custom backend server.
 
+**Hosted services:**
+
+- **GitHub Pages:** hosts the site.
+- **Supabase:** database and auth.
+- **Cloudflare R2:** stores race replay data.
+- **Resend:** sends auth emails such as password resets, through Supabase's SMTP settings.
+
 ## Feedback
 
 This is a personal side project run as a free service, and it's actively being
