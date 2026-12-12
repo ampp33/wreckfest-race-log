@@ -17,8 +17,8 @@ Where the data comes from (all loose files in the install's data folder):
           i32 sector it rejoins at (both -1 on the main route), u32 0. The game's AI route, which its minimap is
           drawn from; a closed route repeats its first sector at the end
     trcp  u32 version, u32 checkpoint count, then per checkpoint: u16 flags, u8, then 3 points xyz: the gate's center
-          and its two ends. The start/finish line is the first checkpoint with no alternate route number in its
-          flags' high byte (checked against lap crossings in stored replays on 12 variations)
+          and its two ends. A high byte in the flags puts it on an alternate route. The game times laps at a main-route
+          checkpoint moved onto an AI route sector line (see finish_line)
 Both files are Bugbear's compressed format: u32 version, 4-char tag, u32, u32 first chunk length, [u32], then LZ4
 blocks (each later one after a u32 length) that may refer back into earlier output.
 
@@ -26,8 +26,10 @@ Saved shape (version 1), positions in decimeters in the game's coordinates, like
   {"version": 1,
    "routes": [{"loop": true, "safe": [[left x, y, z, right x, y, z], ...], "race": [...]}],
    "finish": {"line": [left x, y, z, right x, y, z], "forward": [x, z]}}
-safe: the drivable road, race: where the racing lines go, one line across it per sector. finish: the start/finish
-line across the safe area, and the direction of travel over it (a unit vector); null when the level has none.
+routes: the main route only, always a loop (see level_route). safe: the drivable road, race: where the racing lines
+go, one line across it per sector. finish: the line the game
+times laps at (a start gate moved onto a sector line), and the direction of travel over it (a unit vector); null when
+the level has none.
 """
 import json
 import math
@@ -172,51 +174,101 @@ def edges(sectors, area):
     return [across(r, r[lo]) for r in sectors], [across(r, r[hi]) for r in sectors]
 
 
-def line_hit(center, direction, polyline, loop):
-    """where the infinite line through `center` along `direction` (x, z) meets the polyline nearest to `center`:
-    (signed distance along `direction`, point), or None"""
-    best = None
-    segments = len(polyline) if loop else len(polyline) - 1
-    for k in range(segments):
-        a, b = polyline[k], polyline[(k + 1) % len(polyline)]
-        ex, ez = b[0] - a[0], b[2] - a[2]
-        denom = direction[0] * ez - direction[1] * ex
-        if abs(denom) < 1e-9:
-            continue
-        # center + t * direction = a + u * (b - a)
-        wx, wz = a[0] - center[0], a[2] - center[2]
-        t = (wx * ez - wz * ex) / denom
-        u = (wx * direction[1] - wz * direction[0]) / denom
-        if 0 <= u <= 1 and (best is None or abs(t) < abs(best[0])):
-            best = (t, tuple(a[i] + (b[i] - a[i]) * u for i in range(3)))
-    return best
+def racing_line(nodes):
+    """each node's AI racing-line point, as the game computes it when the level loads (Wreckfest_x64.exe
+    FUN_140329f50 + FUN_1403283e0, gradient FUN_1403292e0; nodes form a closed loop): every node's point slides along
+    its left-right line, kept inside its race area, to straighten the line, over 2000 damped steps"""
+    n = len(nodes)
+    lo, hi, t, step, weight, width = [], [], [], [], [], []
+    start = [across(r, (r[8] + r[9]) / 2) for r in nodes]   # set when the nodes are built, before the clamp below
+    for i, r in enumerate(nodes):
+        length = math.dist(r[0:3], r[3:6])
+        safe_from, safe_to = r[6], r[7]
+        race_from, race_to = max(safe_from, r[8]), min(safe_to, r[9])   # race area inside the safe area
+        safe_w, race_w = (safe_to - safe_from) * length, (race_to - race_from) * length
+        safe_margin = safe_w / 3 if safe_w < 3.0 else 1.0     # meters kept off each edge
+        race_margin = race_w / 3 if race_w < 2.4 else 0.8
+        lo.append(max(race_from + race_margin / length, safe_from + safe_margin / length))
+        hi.append(min(race_to - race_margin / length, safe_to - safe_margin / length))
+        t.append((lo[i] + hi[i]) / 2)
+        step.append(min(16 / length, 2.0))
+        width.append(race_w)
+    point = [across(r, t[i]) for i, r in enumerate(nodes)]
+    for i in range(n):
+        near = min(1.0, math.dist(point[i], start[i + 1]) / width[i]) if i < n - 1 else 1.0
+        weight.append(max(near * 0.2, 0.1))
+    vel = [0.0] * n
+    for _ in range(2000):
+        for i in range(n):
+            p, c, q = point[i - 1], point[i], point[(i + 1) % n]
+            ax, az = c[0] - p[0], c[2] - p[2]
+            la = math.hypot(ax, az)
+            ax, az = ax / la, az / la
+            bx, bz = q[0] - c[0], q[2] - c[2]
+            lb = math.hypot(bx, bz)
+            bx, bz = bx / lb, bz / lb
+            turn = math.acos(max(-1.0, min(1.0, bx * ax + bz * az)))
+            if (-bx + ax) * 0.5 * az - (-bz + az) * ax * 0.5 < 0:   # turning the other way
+                turn = -turn
+            g = turn * weight[i]
+            vel[i] -= g
+            vel[i - 1] += g * 0.5
+            vel[(i + 1) % n] += g * 0.5
+        for i, r in enumerate(nodes):
+            t[i] = min(hi[i], max(lo[i], step[i] * vel[i] + t[i]))
+            point[i] = across(r, t[i])
+            vel[i] *= 0.95
+    return point
+
+
+def in_sector(node, nxt, p):
+    """p (x, z) inside the quad between a node's left-right line and the next node's (FUN_14032b420)"""
+    lx, lz, rx, rz = node[0], node[2], node[3], node[5]
+    nlx, nlz, nrx, nrz = nxt[0], nxt[2], nxt[3], nxt[5]
+    ax, az = p[0] - lx, p[2] - lz
+    bx, bz = p[0] - nrx, p[2] - nrz
+    return ((nrz - nlz) * bx + (nlx - nrx) * bz >= 0 and (lz - rz) * ax + (rx - lx) * az >= 0 and
+            (nlz - lz) * ax + (lx - nlx) * az >= 0 and (rz - nrz) * bx + (nrx - rx) * bz >= 0)
 
 
 def finish_line(checkpoints, route):
-    """the start/finish gate trimmed to the road's safe area, and the direction of travel over it"""
-    gate = next((c for c in checkpoints if not c["flags"] & ALT_ROUTE_FLAGS), None)
-    if gate is None:
+    """the game's lap line, and the direction of travel over it. Decompiled from Wreckfest_x64.exe (2026-12-09) and
+    checked against the game's own checkpoint table and recorded lap crossings on 6 layouts: the route's nodes are
+    the aisc sectors less the file's last, as a loop; each main-route checkpoint (in file order, each search starting
+    after the last one's node) goes to the first node whose sector holds its centre, or the next node if that one's
+    racing-line point is nearer (FUN_14032e9b0, FUN_140329030); its ends are moved onto that node's left-right line.
+    A lap ends at the one on the lowest node (the table is sorted by node), as a car enters that node."""
+    nodes = route["sectors"]   # the game's nodes (level_route)
+    n = len(nodes)
+    if n < 3:
         return None
-    (x1, _, z1), (x2, _, z2) = gate["ends"]
-    length = math.hypot(x2 - x1, z2 - z1)
-    if length == 0:
+    point = None
+    found, hint = [], 0
+    for gate in checkpoints:
+        if gate["flags"] & ALT_ROUTE_FLAGS:
+            continue
+        c = gate["center"]
+        k = next((k for k in range(hint, n) if in_sector(nodes[k], nodes[(k + 1) % n], c)), None)
+        if k is None:
+            continue
+        point = point or racing_line(nodes)
+        nxt = (k + 1) % n
+        k = nxt if math.dist(c, point[nxt]) < math.dist(c, point[k]) else k
+        found.append((k, gate))
+        hint = k + 1
+    if not found:
         return None
-    side = ((x2 - x1) / length, (z2 - z1) / length)
-    ends = gate["ends"]
-    sectors = route["sectors"]
-    left, right = edges(sectors, 0)
-    hits = [line_hit(gate["center"], side, edge, route["loop"]) for edge in (left, right)]
-    if all(hits):
-        ends = (hits[0][1], hits[1][1])
-    # travel: the route runs in driving order, so from the sector nearest the gate to the next (an open route's last
-    # sector has none: from the one before it instead)
-    nearest = min(range(len(sectors)), key=lambda s: math.dist(across(sectors[s], 0.5), gate["center"]))
-    has_next = route["loop"] or nearest + 1 < len(sectors)
-    here, there = (nearest, (nearest + 1) % len(sectors)) if has_next else (nearest - 1, nearest)
-    a, b = across(sectors[here], 0.5), across(sectors[there], 0.5)
+    k, gate = min(found, key=lambda f: f[0])
+    node = nodes[k]
+    lx, lz, dx, dz = node[0], node[2], node[3] - node[0], node[5] - node[2]
+
+    def along(p):   # fraction of the way from the node's left point to its right, clamped to the road
+        return min(1.0, max(0.0, ((p[0] - lx) * dx + (p[2] - lz) * dz) / (dx * dx + dz * dz)))
+    ends = sorted(along(p) for p in gate["ends"])
+    a, b = across(nodes[k], 0.5), across(nodes[(k + 1) % n], 0.5)
     fx, fz = b[0] - a[0], b[2] - a[2]
     norm = math.hypot(fx, fz) or 1
-    return {"line": [dm(v) for p in ends for v in p], "forward": [round(fx / norm, 4), round(fz / norm, 4)]}
+    return {"line": [dm(v) for f in ends for v in across(node, f)], "forward": [round(fx / norm, 4), round(fz / norm, 4)]}
 
 
 def dm(meters):
@@ -232,15 +284,19 @@ def level_route(game, folder):
     routes = read_routes(data)
     if not routes:
         return None
-    shaped = []
-    for route in routes:
-        safe_left, safe_right = edges(route["sectors"], 0)
-        race_left, race_right = edges(route["sectors"], 1)
-        shaped.append({"loop": route["loop"],
-                       "safe": [[dm(v) for v in l + r] for l, r in zip(safe_left, safe_right)],
-                       "race": [[dm(v) for v in l + r] for l, r in zip(race_left, race_right)]})
-    return {"version": ROUTE_FORMAT_VERSION, "routes": shaped,
-            "finish": finish_line(read_checkpoints(data), routes[0])}
+    # The main route only, as the game builds it (FUN_14032c030): the file's sectors less its last, always a closed
+    # loop, whether or not that last sector repeats the first. The alternate routes are AI lines off the main loop that
+    # the minimap doesn't show and racers don't drive (none of 21 cars over 5 laps of Firwood Main).
+    main = routes[0]
+    sectors = main["sectors"] if main["loop"] else main["sectors"][:-1]   # a loop's repeated first one is already gone
+    route = {"loop": True, "sectors": sectors}
+    safe_left, safe_right = edges(sectors, 0)
+    race_left, race_right = edges(sectors, 1)
+    shaped = {"loop": True,
+              "safe": [[dm(v) for v in l + r] for l, r in zip(safe_left, safe_right)],
+              "race": [[dm(v) for v in l + r] for l, r in zip(race_left, race_right)]}
+    return {"version": ROUTE_FORMAT_VERSION, "routes": [shaped],
+            "finish": finish_line(read_checkpoints(data), route)}
 
 
 # ---------------------------------------------------------------- output

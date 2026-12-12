@@ -15,16 +15,17 @@
       <span v-else class="tapfx-skip"><span class="chev">{{ tapFx.side === 'left' ? '«' : '»' }}</span><b>{{ tapFx.secs }} s</b></span>
     </div>
 
-    <div v-if="info" class="tip infotip" role="tooltip" :style="info.style" v-html="info.text"></div>
+    <div v-if="info" class="tip infotip" :class="{ fit: info.fit }" role="tooltip" :style="info.style" v-html="typeof info.text === 'function' ? info.text() : info.text"></div>
 
     <!-- hover card for the map -->
     <div v-if="card" id="maptip" class="tip cartip" :style="card.style">
       <div class="who"><span class="big">P{{ card.sample.position }}</span><span>{{ card.name }}</span></div>
       <dl>
         <template v-for="[k, v] in card.rows" :key="k"><dt>{{ k }}</dt><dd>{{ v }}</dd></template>
-        <dt>Slip</dt>
-        <dd>{{ maxSlip(card.sample) == null ? '—' : fmtPct(maxSlip(card.sample)) }} <span class="wheels" style="margin-left: 6px" :title="slipTitle(card.sample.slip)"><i v-for="(bg, w) in wheels(card.sample.slip)" :key="w" :style="{ background: bg }"></i></span></dd>
+        <dt :title="card.approx ? APPROX_TITLE : null">Slip{{ card.approx ? ' ≈' : '' }}</dt>
+        <dd>{{ maxSlip(card.sample) == null ? '—' : fmtPct(maxSlip(card.sample)) }} <span class="wheels" style="margin-left: 6px"><i v-for="(bg, w) in wheels(card.sample.slip)" :key="w" :style="{ background: bg }"></i></span></dd>
       </dl>
+      <div v-if="card.approx" class="note">≈ Approximate: only {{ recorderName }}'s slip is exact in this replay.</div>
     </div>
 
     <header id="bar" ref="bar" class="glass">
@@ -90,7 +91,9 @@
             <th class="c ge laptime" title="Time into the current lap"><StopwatchIcon /><span class="sr-only">In lap</span></th>
             <th class="n g">{{ speedUnit }}</th>
             <th class="c ge" title="Gear"><ShifterIcon /><span class="sr-only">Gear</span></th>
-            <th class="c g ge" title="Grip: wheel slip, fronts on top, rears below"><TractionIcon /><span class="sr-only">Grip</span></th>
+            <th class="c g ge" :title="`Grip: ${hasDrift ? 'drift angle (the triangle points the way the car slides), then ' : ''}wheel slip, fronts on top, rears below. Faded slip is approximate: only ${recorderName}'s is exact.`">
+              <TractionIcon /><span class="sr-only">Grip</span>
+            </th>
             <th v-if="hasDamage" class="c g ge" title="Health left, and panel damage seen from above with the front at the top">
               <HealthIcon /><span class="sr-only">Health and damage</span>
             </th>
@@ -118,11 +121,17 @@
             <td class="n ge laptime">{{ fmtMs(sample.lap_time_ms) }}</td>
             <td class="n g">{{ sample.speed_kmh == null ? '—' : spd(sample.speed_kmh) }}</td>
             <td class="c gear ge">{{ gearTxt(sample.gear) }}</td>
-            <td class="c g ge"><span class="wheels" :title="slipTitle(sample.slip)"><i v-for="(bg, w) in wheels(sample.slip)" :key="w" :style="{ background: bg }"></i></span></td>
+            <td class="c g ge">
+              <div class="slipcell">
+                <span v-if="hasDrift" class="num drift" title="Drift: how sideways the car is moving"><TriangleIcon v-if="driftArrow(sample)" :right="driftArrow(sample) === '►'" />{{ sample.drift == null ? '—' : `${Math.abs(Math.round(sample.drift))}°` }}</span>
+                <span class="wheels" :class="{ approx: slipApprox(racer) }"
+                      title="" @mouseenter="showInfo($event, () => slipTip(racer), true)" @mouseleave="info = null"><i v-for="(bg, w) in wheels(sample.slip)" :key="w" :style="{ background: bg }"></i></span>
+              </div>
+            </td>
             <td v-if="hasDamage" class="g ge">
               <div class="health">
                 <span class="num" :style="{ color: healthColor(sample.health) }">{{ sample.health == null ? '—' : `${sample.health}%` }}</span>
-                <span v-if="sample.damage" class="panels" :title="damageTitle(sample.damage)" :style="panelColors(sample.damage)"></span>
+                <span v-if="sample.damage" class="panels" title="" @mouseenter="showInfo($event, () => damageTip(racer), true)" @mouseleave="info = null" :style="panelColors(sample.damage)"></span>
               </div>
             </td>
             <td class="c g ge" @click.stop>
@@ -182,7 +191,7 @@
             </div>
           </div>
           <div class="field"><span class="ov">Color lines by<InfoTip :text="HELP.trace" /></span>
-            <div id="tracemode" class="grid2" role="group" aria-label="Color lines by">
+            <div id="tracemode" class="grid3" role="group" aria-label="Color lines by">
               <button v-for="[v, l] in TRACES" :key="v" :class="{ on: traceMode === v }" @click="traceMode = v">{{ l }}</button>
             </div>
           </div>
@@ -209,7 +218,7 @@
           <label class="field" for="tracemax">
             <span class="ov">Darkest color at · <b class="fg">{{ scaleLabel }}</b><InfoTip :text="HELP.scale" /></span>
             <input id="tracemax" v-model.number="scaleMax[traceMode]" type="range" v-bind="scaleRange"
-                   :aria-label="`${traceMode === 'slip' ? 'Slip' : 'Speed'} shown at full color`"
+                   :aria-label="`${TRACE_NAME[traceMode]} shown at full color`"
                    :style="fill(scaleMax[traceMode], scaleRange.min, scaleRange.max)">
           </label>
           <div id="maplegend" class="stack">
@@ -217,7 +226,7 @@
             <div v-for="row in legendRows" :key="row.slot" class="lrow">
               <div class="who"><span class="key" :style="{ background: `var(${row.color})` }"></span><span>{{ row.name }}</span></div>
               <span class="ramp" :class="{ two: row.color === '--s2' }"></span>
-              <div class="ends"><span>{{ traceMode === 'slip' ? 'Grip' : `0 ${speedUnit}` }}</span><span>{{ scaleEnd }}</span></div>
+              <div class="ends"><span>{{ traceMode === 'slip' ? 'Grip' : traceMode === 'drift' ? 'Straight' : `0 ${speedUnit}` }}</span><span>{{ scaleEnd }}</span></div>
             </div>
             <div class="foot">{{ legendFoot }}{{ elevation !== 1 ? ` Elevation is shown ${elevation}× real.` : '' }}</div>
           </div>
@@ -246,7 +255,7 @@
         <dt>Drag</dt><dd>Rotate</dd>
         <dt>Shift-drag</dt><dd>Pan</dd>
         <dt>Scroll</dt><dd>Zoom</dd>
-        <dt>Hover a line</dt><dd>That moment's details</dd>
+        <dt>Hover a line or a car</dt><dd>That moment's details</dd>
         <dt>Double-click a line</dt><dd>Jump to that moment</dd>
         <dt>Space</dt><dd>Play / pause</dd>
         <dt class="arrows" aria-label="Left / Right arrow keys"><ArrowIcon /> / <ArrowIcon right /></dt><dd>Back / forward 5 s</dd>
@@ -267,7 +276,7 @@
           <thead><tr><th>Driver</th><th v-for="k in lapSheet.n" :key="k" class="n">L{{ k }}</th><th class="n">Best</th><th class="n">Pos</th></tr></thead>
           <tbody>
             <tr v-for="(racer, i) in racers" :key="racer.slot">
-              <td class="clip">{{ racer.name }}</td>
+              <td class="clip" :title="racer.name">{{ racer.name }}</td>
               <td v-for="k in lapSheet.n" :key="k" class="n" :class="{ fastest: racer.laps[k - 1] === lapSheet.fastest }">{{ fmtLap(racer.laps[k - 1]) }}</td>
               <td class="n" :class="lapSheet.best(racer) === lapSheet.fastest ? 'fastest' : 'best'">{{ fmtLap(lapSheet.best(racer)) }}</td>
               <td class="n pos">{{ roster[racer.slot]?.position ?? i + 1 }}</td>
@@ -310,7 +319,7 @@
       </div>
       <div v-if="vis.charts" id="chartsWrap">
         <!-- chart shift: desktop only (a phone's charts stay unshifted) -->
-        <div v-if="!compact" class="row" style="margin-top:10px">
+        <div v-if="!compact && shownCharts.length" class="row" style="margin-top:10px">
           <label class="row" for="shift"><span class="ov faint"><span class="key" style="background:var(--s2)"></span>Chart shift</span>
             <input id="shift" :value="shift" type="range" :min="-shiftLimit" :max="shiftLimit" step="0.1" style="width:180px"
                    :style="fill(shift, -shiftLimit, shiftLimit, true)" @input="setShift(+$event.target.value)">
@@ -321,15 +330,24 @@
           <span class="note" style="margin-left:auto">Hover for values · click or drag to scrub</span>
         </div>
         <div class="charts">
-          <!-- the two plots are the same height (70 px, 48 px on a phone): Slip's chart is 14 px taller in all, for its time labels -->
-          <span class="ov">Speed</span>
-          <ReplayChart v-if="race" id="speedchart" :race="race" :series="chartSeries" :value="speedOf" :format="fmtSpeed"
-                       :height="compact ? 58 : 80" :t="t" :mark-t="hover?.tt ?? null" label="Speed over race time" @seek="seek" @hover="chartT = $event" />
-          <div v-else></div>
-          <span class="ov">Slip</span>
-          <ReplayChart v-if="race" id="slipchart" :race="race" :series="chartSeries" :value="maxSlip" :format="fmtPct" :max="1" percent
-                       :height="compact ? 72 : 94" time-axis :t="t" :mark-t="hover?.tt ?? null" label="Wheel slip over race time" @seek="seek" @hover="chartT = $event" />
-          <div v-else></div>
+          <!-- every plot is the same height (66 px, 54 on a phone); the bottom one is 14 px taller, for the time labels -->
+          <template v-for="(c, k) in shownCharts" :key="c.id">
+            <span class="ov chartname">
+              <button class="hbtn chartx" :title="`Remove the ${c.name} chart`" :aria-label="`Remove the ${c.name} chart`" @click="removeChart(c.id)">×</button>{{ c.name }}
+            </span>
+            <ReplayChart v-if="race" :id="`${c.id}chart`" :race="race" :series="chartSeries" :value="c.value" :format="c.format" :max="c.max"
+                         :percent="c.percent" :height="(compact ? 54 : 66) + (k === shownCharts.length - 1 ? 14 : 0)"
+                         :time-axis="k === shownCharts.length - 1" :t="t" :mark-t="hover?.tt ?? null" :label="`${c.name} over race time`"
+                         @seek="seek" @hover="chartT = $event" />
+            <div v-else></div>
+          </template>
+        </div>
+        <div v-if="addableCharts.length" class="row addchart">
+          <button id="addchart" :aria-expanded="addingChart" @click="addingChart = !addingChart">+ Add chart</button>
+          <template v-if="addingChart">
+            <button v-for="c in addableCharts" :key="c.id" @click="addChart(c.id)">{{ c.name }}</button>
+          </template>
+          <span v-if="!shownCharts.length && !addingChart" class="note">Plot a reading over the whole race for the focus and compare racers</span>
         </div>
       </div>
     </section>
@@ -343,7 +361,7 @@ import PartsBadge from '../components/PartsBadge.vue'
 import { classLetterColor } from '../utils/piInfo.js'
 import { formatAssists } from '../utils/assistsFormat.js'
 import { useRoute, useRouter } from 'vue-router'
-import { buildRace, fromStored, roadFromRoute, at, lapCrossings, lapStart, maxSlip, fmtT, fmtT2, fmtMs, gearTxt, carTxt, clamp } from '../utils/raceReplay.js'
+import { buildRace, fromStored, roadFromRoute, at, lapCrossings, lapStart, maxSlip, driftOf, fmtDrift, driftArrow, fmtT, fmtT2, fmtMs, gearTxt, carTxt, clamp } from '../utils/raceReplay.js'
 import { getRace, getTrackRoute } from '../services/raceService.js'
 import { createReplayMap } from '../utils/replayMap.js'
 import { prefsStore } from '../stores/prefsStore.js'
@@ -355,6 +373,11 @@ const fmtLap = ms => (ms > 0 ? formatMsToTime(ms) : '—')
 // the ⋮⋮ grip on a panel's title bar
 const GripIcon = () => h('svg', { width: 10, height: 14, viewBox: '0 0 10 14', 'aria-hidden': 'true' },
   h('g', { fill: 'currentColor' }, [2, 7, 12].flatMap(cy => [2, 8].map(cx => h('circle', { cx, cy, r: 1.5 })))))
+
+// a solid triangle for the roster's drift: which way the car slides (drawn, so it centers on the number)
+const TriangleIcon = ({ right }) => h('svg', { width: 9, height: 10, viewBox: '0 0 9 10', 'aria-hidden': 'true', style: right ? null : 'transform: scaleX(-1)' },
+  h('path', { d: 'M1 1l7 4-7 4z', fill: 'currentColor', stroke: 'currentColor', 'stroke-width': 1, 'stroke-linejoin': 'round' }))
+TriangleIcon.props = { right: Boolean }
 
 // a bold arrow for the Controls list (the font's ← → are hairline-thin)
 const ArrowIcon = ({ right }) => h('svg', { width: 18, height: 14, viewBox: '0 0 18 14', 'aria-hidden': 'true', style: right ? null : 'transform: scaleX(-1)' },
@@ -418,10 +441,11 @@ const HealthIcon = () => headerIcon(h('path', {
 
 // Map options' (i) icons: one shared tooltip on the page, since the scrolling panel would clip one drawn inside it
 const info = ref(null)
-function showInfo(e, text) {
+// text: HTML, or a function returning it (re-run on every render, for live readings); fit: size to the content, not 256px
+function showInfo(e, text, fit = false) {
   const b = e.currentTarget.getBoundingClientRect(), box = root.value.getBoundingClientRect()
   const left = clamp(b.left - box.left + b.width / 2, 136, box.width - 136)   // keep the 256px card on screen
-  info.value = { text, style: { left: `${left}px`, top: `${b.bottom - box.top + 6}px` } }
+  info.value = { text, fit, style: { left: `${left}px`, top: `${b.bottom - box.top + 6}px` } }
 }
 const InfoTip = ({ text }) => h('button', {
   type: 'button', class: 'info', 'aria-label': text.replace(/<[^>]+>/g, ''),
@@ -443,7 +467,8 @@ const SHOW = [
   { key: 'help', id: 'vHelp', label: 'Help' },
 ]
 const CAMERAS = [['free', 'Free'], ['follow', 'Follow'], ['chase', 'Chase']]
-const TRACES = [['slip', 'Slip'], ['speed', 'Speed']]
+const TRACES = [['slip', 'Slip'], ['drift', 'Drift'], ['speed', 'Speed']]
+const TRACE_NAME = Object.fromEntries(TRACES)
 const ELEVATIONS = [[1, 'Real'], [3, '3×'], [6, '6×']]
 const SHOW_HIDE = [[true, 'Show'], [false, 'Hide']], ON_OFF = [[true, 'On'], [false, 'Off']]
 const PATH_OPTS = [
@@ -488,7 +513,7 @@ const expanded = reactive(new Set())   // Live timing rows opened to show their 
 const classOf = racer => { const [letter, ...rest] = String(roster.value[racer.slot].class).trim().split(/\s+/); return [letter, rest.join(' ')] }
 const tuneTxt = t => { const v = t && [t.suspension, t.gear_ratio, t.differential, t.brake_balance]; return v && !v.some(x => x == null) ? v.join('') : '—' }
 // Fixed color scales, never derived from the race, so a color means the same value in every race.
-const scaleMax = reactive({ slip: 0.5, speed: 200 })
+const scaleMax = reactive({ slip: 0.5, drift: 30, speed: 200 })
 const elevation = ref(1), camMode = ref('free')
 const shift = ref(0)              // seconds added to the compare racer's times, on the charts only
 const hover = ref(null)           // { ri, tt, x, y }: racer index + exact time under the pointer on the map
@@ -514,13 +539,14 @@ const HELP = computed(() => ({   // fixed HTML (rendered with v-html), <b> marks
   compare: "A second racer to measure against. Their current lap is drawn in <b>gray</b> under the focus racer's, and both show in the charts.",
   units: 'Show speeds in <b>km/h</b> (Metric) or <b>mph</b> (Imperial).',
   camera: '<b>Free:</b> move the view yourself.\n<b>Follow:</b> keep the focus car centered.\n<b>Chase:</b> sit behind the focus car and turn with it.',
-  trace: `Shade the focus and compare lines by <b>wheel slip</b> (how much the tires are sliding) or by <b>speed</b> (${speedUnit.value}).`,
+  trace: 'Shade the focus and compare lines by <b>wheel slip</b> (how much the tires are sliding), by <b>drift</b> (how ' +
+    `sideways the car is moving, in degrees) or by <b>speed</b> (${speedUnit.value}).`,
   inactive: "<b>Show</b> the whole path of every racer other than the focus and compare racers in gray, which also outlines the track. <b>Hide</b> to leave them out.",
   allLaps: "<b>On:</b> show every lap of the focus and compare racers; laps other than their current one are gray.\n<b>Off:</b> only their current lap.",
   highlightAll: '<b>On:</b> color every lap of the focus and compare racers, not just their current lap.',
   elevation: 'Exaggerate hills and dips so height changes are easier to see. <b>Real</b> is true to scale.',
   zoom: 'Zoom the map in or out. <b>Reset</b> puts the camera back to the starting view.',
-  scale: 'The slip or speed at which a line reaches its <b>strongest color</b>. Lower it to make small differences stand out.',
+  scale: 'The slip, drift or speed at which a line reaches its <b>strongest color</b>. Lower it to make small differences stand out.',
 }))
 watch(vis, () => store.set('panels', { ...vis }))
 watch(opacity, v => store.set('opacity', v))
@@ -624,11 +650,29 @@ function fill(value, min, max, centered = false) {
 // grip squares (FL FR / RL RR), colored on the slip scale
 const wheels = slip => (slip || [null, null, null, null]).map(s =>
   s == null ? 'transparent' : `color-mix(in srgb, var(--ramp-hi) ${Math.round(Math.min(1, Math.abs(s) / scaleMax.slip) * 100)}%, var(--ramp-lo))`)
-const slipTitle = slip => (slip ? `slip FL ${slip[0]} FR ${slip[1]} RL ${slip[2]} RR ${slip[3]}` : '')
+// roster hover cards (HTML for the shared tooltip): a Left / Right grid laid out like the car seen from above, read live
+// so the numbers keep up while the replay plays
+const tipGrid = (head, rows) => `<div class="tiphead">${head}</div><div class="tipgrid"><span></span><b>Left</b><b>Right</b>` +
+  rows.map(([name, l, r]) => `<b>${name}</b>` + (r === undefined ? `<span class="both">${l}</span>` : `<span>${l}</span><span>${r}</span>`)).join('') + '</div>'
+const slipPct = v => (v == null ? '—' : fmtPct(Math.abs(v)))
+function slipTip(racer) {
+  const s = at(race.value, racer, t.value)?.slip
+  if (!s) return 'No slip recorded here'
+  return tipGrid('Wheel slip', [['Front', slipPct(s[0]), slipPct(s[1])], ['Rear', slipPct(s[2]), slipPct(s[3])]]) +
+    (slipApprox(racer) ? `<div class="tipnote">${APPROX_TITLE}</div>` : '')
+}
 
-// Panel damage (stored replays v2): sectors by id, 0 intact .. 1 destroyed (keeps counting past 1). The game's names for 0-6; the rest
-// are unnamed. The top-view box shades each side like the in-game HUD: front/rear are the worse of their pair.
-const SECTORS = ['Front left', 'Front right', 'Rear left', 'Rear right', 'Left side', 'Right side', 'Engine']
+// Panel damage (stored replays v2): sectors by id, 0 intact .. 1 destroyed (keeps counting past 1). The game names 0-6
+// front left/right, rear left/right, left/right side, engine; the rest are unnamed. The top-view box shades each side
+// like the in-game HUD: front/rear are the worse of their pair.
+// The racer whose game recorded the replay (the uploader; slot 0 in a collector file). Only their slip is exact: online,
+// a game estimates other humans' tires from what the network sends, so their steady slip reads ~0 and slides read low
+// (measured 2026-12-10, two PCs). AI cars run on the recording PC, so theirs is real.
+const recorder = ref(null)
+const slipApprox = racer => recorder.value != null && racer.slot !== recorder.value && !racer.ai
+const recorderName = computed(() => bySlot(recorder.value)?.name ?? 'the player who recorded it')
+const APPROX_TITLE = "Approximate: estimated by the recording player's game, so steady slip may read 0 and slides read low"
+const hasDrift = computed(() => racers.value.some(racer => racer.rows.some(sample => sample?.drift != null)))
 const hasDamage = computed(() => racers.value.some(racer => racer.rows.some(sample => sample?.health != null)))
 // like the in-game HUD: white when untouched, steadily redder with damage, full red at destroyed (1)
 const dmgColor = v => `color-mix(in srgb, var(--accent) ${Math.round(Math.min(1, Math.max(0, v ?? 0)) * 100)}%, #fff)`
@@ -640,7 +684,15 @@ const panelColors = d => ({
 const healthColor = hp => (hp == null ? null : `color-mix(in srgb, var(--accent) ${100 - hp}%, var(--fg))`)
 // shown as each sector's health left, like the car's: 100% intact, 0% at the game's "destroyed" point (damage 1,
 // where its sector status flips; damage keeps adding up past it, so it's floored at 0)
-const damageTitle = d => d.map((v, i) => `${SECTORS[i] ?? `Sector ${i + 1}`} ${Math.max(0, 100 - Math.round(v * 100))}%`).join('\n')
+const sectorHp = v => (v == null ? '—' : `${Math.max(0, 100 - Math.round(v * 100))}%`)
+function damageTip(racer) {
+  const d = at(race.value, racer, t.value)?.damage
+  if (!d) return 'No damage recorded here'
+  return tipGrid('Panel health', [
+    ['Front', sectorHp(d[0]), sectorHp(d[1])], ['Side', sectorHp(d[4]), sectorHp(d[5])], ['Rear', sectorHp(d[2]), sectorHp(d[3])],
+    ['Engine', sectorHp(d[6])], ...d.slice(7).map((v, i) => [`Sector ${i + 8}`, sectorHp(v)]),
+  ])
+}
 
 // ---------------------------------------------------------------- loading
 function load(data, label, focusSlot = 0, rosterRows = []) {
@@ -650,9 +702,10 @@ function load(data, label, focusSlot = 0, rosterRows = []) {
   t.value = 0
   playing.value = false
   hover.value = null
-  // follow the local player (slot 0 in a collector file) when present, compared with the next racer; else the winner and P2
+  // follow the player who recorded it (slot 0 in a collector file) when present, else the winner; nobody compared yet
   focus.value = bySlot(focusSlot) ? focusSlot : racers.value[0].slot
-  compare.value = racers.value.find(racer => racer.slot !== focus.value)?.slot ?? null
+  recorder.value = bySlot(focusSlot) ? focusSlot : null
+  compare.value = null
   labeled.clear()
   hiddenLines.clear()
   hiddenDots.clear()
@@ -748,17 +801,25 @@ const lapSheet = computed(() => ({
   fastest: Math.min(...racers.value.flatMap(racer => racer.laps)),
   best: racer => (racer.laps.length ? Math.min(...racer.laps) : null),
 }))
-// lap ticks on the scrubber, at the focus racer's lap starts
-const lapTicks = computed(() => (race.value && bySlot(focus.value) ? lapCrossings(race.value, bySlot(focus.value)) : []))
+// lap ticks on the scrubber, at the focus racer's lap starts; finishing the last lap starts none
+const lapTicks = computed(() => (race.value && bySlot(focus.value)
+  ? lapCrossings(race.value, bySlot(focus.value)).filter(c => c.lap <= lapSheet.value.n)
+  : []))
 
 // ---------------------------------------------------------------- map options
-const scaleRange = computed(() => (traceMode.value === 'slip' ? { min: 0.05, max: 1, step: 0.05 } : { min: 40, max: 300, step: 10 }))
-const scaleLabel = computed(() => (traceMode.value === 'slip' ? `${Math.round(scaleMax.slip * 100)}% slip` : fmtSpeed(scaleMax.speed)))
-const scaleEnd = computed(() => (traceMode.value === 'slip' ? `${Math.round(scaleMax.slip * 100)}%+ slip` : `${spd(scaleMax.speed)}+ ${speedUnit.value}`))
+const scaleRange = computed(() => ({ slip: { min: 0.05, max: 1, step: 0.05 }, drift: { min: 5, max: 90, step: 5 },
+  speed: { min: 40, max: 300, step: 10 } })[traceMode.value])
+const scaleLabel = computed(() => ({ slip: `${Math.round(scaleMax.slip * 100)}% slip`, drift: `${scaleMax.drift}° drift`,
+  speed: fmtSpeed(scaleMax.speed) })[traceMode.value])
+const scaleEnd = computed(() => ({ slip: `${Math.round(scaleMax.slip * 100)}%+ slip`, drift: `${scaleMax.drift}°+ drift`,
+  speed: `${spd(scaleMax.speed)}+ ${speedUnit.value}` })[traceMode.value])
+// replays recorded before the plugin sent drift (format 4) have none: their lines would color as all straight
+const noDrift = computed(() => traceMode.value === 'drift' && !!race.value && !hasDrift.value)
 const legendRows = computed(() => [[focus.value, '--s1'], [compare.value, '--s2']]
   .map(([slot, color]) => ({ slot, color, name: bySlot(slot)?.name }))
   .filter(row => row.name))
-const legendFoot = computed(() => (paths.highlightAll ? 'Every lap of the focus and compare racers is colored.'
+const legendFoot = computed(() => (noDrift.value ? 'This replay was recorded before drift was tracked, so it has none. ' : '')
+  + (paths.highlightAll ? 'Every lap of the focus and compare racers is colored.'
   : paths.allLaps ? 'Only the current lap is colored; their other laps are gray.' : "Only each racer's current lap is shown.")
   + (paths.inactive ? " Other racers' paths are gray." : ''))
 
@@ -768,6 +829,23 @@ function setCamera(mode) {
 }
 
 // ---------------------------------------------------------------- charts and chart shift
+// the charts a viewer can add; drift only for replays that have it (plugin format 4 on)
+const CHARTS = computed(() => [
+  { id: 'speed', name: 'Speed', value: speedOf, format: fmtSpeed, max: null, percent: false },
+  { id: 'slip', name: 'Slip', value: maxSlip, format: fmtPct, max: 1, percent: true },
+  ...(hasDrift.value ? [{ id: 'drift', name: 'Drift', value: driftOf, format: v => `${Math.round(v)}°`, max: null, percent: false }] : []),
+])
+// the viewer's charts, in the order added: none at first, then their own choice (saved in their browser)
+const chartIds = ref(store.get('charts', []))
+watch(chartIds, v => store.set('charts', v), { deep: true })
+const shownCharts = computed(() => chartIds.value.map(id => CHARTS.value.find(c => c.id === id)).filter(Boolean))
+const addableCharts = computed(() => CHARTS.value.filter(c => !chartIds.value.includes(c.id)))
+const addingChart = ref(false)
+function addChart(id) {
+  chartIds.value.push(id)
+  addingChart.value = false
+}
+const removeChart = id => { chartIds.value = chartIds.value.filter(x => x !== id) }
 const chartSeries = computed(() => [focus.value, compare.value]
   .filter(slot => slot != null && bySlot(slot))
   .map((slot, k) => ({ racer: bySlot(slot), color: k ? '--s2' : '--s1', off: k ? shift.value : 0, width: k ? 1.4 : 2.2 })))
@@ -796,7 +874,7 @@ function viewArea() {
 const view = () => ({
   race: race.value, t: t.value, focus: focus.value, compare: compare.value, spotlight: spotlight.value, traceMode: traceMode.value,
   scaleMax: scaleMax[traceMode.value], hiddenLines, hiddenDots, labeled, hover: hover.value, chartMarks: chartMarks.value,
-  inactivePaths: paths.inactive, allLaps: paths.allLaps, highlightAll: paths.highlightAll, elevation: elevation.value, fmtSpeed, area: viewArea(),
+  inactivePaths: paths.inactive, allLaps: paths.allLaps, highlightAll: paths.highlightAll, elevation: elevation.value, fmtSpeed, slipApprox, area: viewArea(),
 })
 const onHover = (hit, x, y) => { hover.value = hit ? { ...hit, x, y } : null }
 
@@ -814,7 +892,9 @@ const card = computed(() => {
       ['Total lap', racer.laps[sample.lap - 1] > 0 ? fmtT2(racer.laps[sample.lap - 1] / 1000) : '—'],   // — for a lap not finished
       ['Speed', fmtSpeed(sample.speed_kmh)],
       ['Gear', gearTxt(sample.gear)],
+      ...(sample.drift == null ? [] : [['Drift', fmtDrift(sample)]]),   // none before replay format 4
     ],
+    approx: slipApprox(racer),
     style: { left: `${x + 16 + 220 > w ? x - 236 : x + 16}px`, top: `${clamp(y - 20, 8, fitH.value - 200)}px` },
   }
 })
@@ -1231,6 +1311,11 @@ tr.compare + tr.setup td:first-child { box-shadow: inset 3px 0 0 var(--s2); }
 .wheels { display: inline-grid; grid-template-columns: repeat(2, 8px); gap: 2px 3px; vertical-align: middle; }
 .wheels i { display: block; width: 8px; height: 10px; border: 1px solid var(--line); }
 .hicon { display: inline-block; vertical-align: middle; }
+.slipcell { display: flex; align-items: center; justify-content: center; gap: 6px; }
+/* sized for a triangle and two digits, so the angle and the wheels stay centered without jumping as the number changes */
+.slipcell .drift { display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px; min-width: calc(12px + 3ch); }
+.slipcell .drift svg { flex: none; }
+.wheels.approx { opacity: .45; }
 .health { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .health .num { font-weight: 700; min-width: 4ch; text-align: right; }
 /* panel damage: a car seen from above, front at the top, each side shaded by its damage */
@@ -1243,11 +1328,24 @@ tr.compare + tr.setup td:first-child { box-shadow: inset 3px 0 0 var(--s2); }
 /* charts, stacked: one row per measure, label column on the left */
 .charts { display: grid; grid-template-columns: 74px minmax(0, 1fr); align-items: center; gap: 2px 10px; margin-top: 8px; }
 .charts > .ov { color: var(--muted); }
+.chartname { display: flex; align-items: center; gap: 4px; }
+.chartx { width: 22px; min-height: 22px; height: 22px; padding: 0; border: 0; background: transparent; font-size: 18px; line-height: 1; flex: none; }
+.chartx:hover { color: var(--fg); }
+.addchart { margin-top: 8px; gap: 6px; flex-wrap: wrap; }
 
 /* the map's hover card */
 .info { all: unset; display: inline-flex; vertical-align: -2px; margin-left: 6px; color: var(--faint); cursor: help; }
 .info:hover, .info:focus-visible { color: var(--fg); }
 .tip.infotip { width: 256px; box-sizing: border-box; transform: translateX(-50%); white-space: pre-line; line-height: 1.45; z-index: 6; }
+.tip.infotip.fit { width: auto; }
+/* roster hover cards: labels styled like the map's car card, values right-aligned in Left / Right columns
+   (:deep, since scoped styles don't reach v-html content) */
+.infotip :deep(:is(.tiphead, .tipgrid b)) { color: var(--faint); font-size: 11.5px; font-weight: 400; letter-spacing: .2em; text-transform: uppercase; }
+.infotip :deep(.tiphead) { margin-bottom: 4px; }
+.infotip :deep(.tipgrid) { display: grid; grid-template-columns: auto auto auto; gap: 3px 14px; align-items: baseline; }
+.infotip :deep(.tipgrid span) { text-align: right; color: var(--fg); font-weight: 700; font-variant-numeric: tabular-nums; }
+.infotip :deep(.tipgrid .both) { grid-column: span 2; text-align: center; }
+.infotip :deep(.tipnote) { max-width: 220px; margin-top: 6px; white-space: normal; color: var(--faint); font-size: 11.5px; line-height: 1.35; }
 .tip { position: absolute; z-index: 4; pointer-events: none; background: rgba(var(--glass-rgb), .94); border: 1px solid var(--line); padding: 8px 10px; font-size: 14px; white-space: nowrap; }
 .cartip { display: grid; gap: 6px; min-width: 200px; }
 .cartip .who { display: flex; gap: 10px; align-items: baseline; color: var(--fg); font-weight: 700; }
@@ -1255,6 +1353,7 @@ tr.compare + tr.setup td:first-child { box-shadow: inset 3px 0 0 var(--s2); }
 .cartip dl { display: grid; grid-template-columns: auto auto; gap: 3px 14px; margin: 0; align-items: center; }
 .cartip dt { color: var(--faint); font-size: 11.5px; letter-spacing: .2em; text-transform: uppercase; }
 .cartip dd { margin: 0; text-align: right; color: var(--fg); font-weight: 700; font-variant-numeric: tabular-nums; }
+.cartip .note { max-width: 220px; color: var(--faint); font-size: 11.5px; line-height: 1.35; }
 
 /* ================================================================ compact layout (phones; see `compact` in the script) */
 .cbtn { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; min-width: 36px; height: 36px; padding: 0 8px;

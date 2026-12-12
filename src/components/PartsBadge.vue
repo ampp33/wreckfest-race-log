@@ -54,6 +54,14 @@
             <i class="sq" :class="armorClass(a)" :style="armorStyle(a)"></i>
           </template>
         </div>
+
+        <div class="ov text-brand-muted dark:text-brand-muted-dark border-b border-brand-border dark:border-brand-border-dark pb-1">Visual</div>
+        <div class="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 items-center">
+          <template v-for="v in visual" :key="v.key">
+            <span>{{ v.label }}</span>
+            <span class="text-right text-brand-secondary dark:text-brand-secondary-dark">{{ v.name }}</span>
+          </template>
+        </div>
       </div>
     </Teleport>
   </span>
@@ -62,7 +70,7 @@
 <script setup>
 import { ref, computed, nextTick } from 'vue'
 import { useEventListener } from '../composables/useEventListener.js'
-import { hasParts, performanceParts, armorParts } from '../utils/partsInfo.js'
+import { hasParts, performanceParts, armorParts, visualParts } from '../utils/partsInfo.js'
 
 const props = defineProps({
   // A race's or roster entry's `parts` object (see docs/external-api.md);
@@ -72,6 +80,7 @@ const props = defineProps({
 
 const performance = computed(() => performanceParts(props.parts))
 const armor = computed(() => armorParts(props.parts))
+const visual = computed(() => visualParts(props.parts))
 const summary = computed(() => {
   const engine = performance.value[0]
   const fitted = armor.value.filter(a => a.weightKg > 0)

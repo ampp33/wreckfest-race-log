@@ -2,7 +2,7 @@
 // racer, and how were they doing, at time t". Pure functions, no DOM; RaceReplayPage renders, replayMap draws.
 //
 // File: { track, samples: [{ t, racers: [{ slot, name, car, lap, position, lap_time_ms, last_lap_ms,
-//         x, y, z, speed_kmh, gear, slip: [FL, FR, RL, RR], health?, damage? }] }], resets?, road? }, one sample a second.
+//         x, y, z, speed_kmh, gear, slip: [FL, FR, RL, RR], drift?, health?, damage? }] }], resets?, road? }, one sample a second.
 //         road: roadFromRoute()'s, the track's road for the map.
 //         health: 0-100; damage: per sector 0 intact .. 1+ destroyed (see fromStored); both from stored v2 on.
 //         resets: [{ slot, t, from: {x, y, z}, to: {x, y, z} }], the plugin's (stored v3 on); none, none shown.
@@ -16,6 +16,15 @@ export const fmtMs = ms => (ms == null || ms <= 0 ? '—' : fmtT(ms / 1000))
 export const gearTxt = g => (g == null ? '—' : g === 0 ? 'N' : g < 0 ? 'R' : String(g))
 export const carTxt = c => (c ? c.replace(/_(ai_)?\d+$/, '').replace(/^\d+_/, '').replace(/_/g, ' ') : '')
 export const maxSlip = sample => (sample.slip ? Math.max(...sample.slip.map(Math.abs)) : null)
+// how sideways the car moves, degrees either way; null before replay format 4
+export const driftOf = sample => (sample.drift == null ? null : Math.abs(sample.drift))
+// which way the car is sliding, relative to its nose (+ drift is to its right); '' when straight or unknown
+// (►/◄ rather than ▶/◀, which phones show as emoji)
+export const driftArrow = sample => { const d = Math.round(sample.drift ?? 0); return d > 0 ? '►' : d < 0 ? '◄' : '' }
+// "►12°"
+export const fmtDrift = sample => (sample.drift == null ? '—' : `${driftArrow(sample)}${Math.abs(Math.round(sample.drift))}°`)
+// the value a line is colored by, for the page's "Color lines by" setting
+export const traceValue = (mode, sample) => (mode === 'slip' ? maxSlip(sample) : mode === 'drift' ? driftOf(sample) : sample.speed_kmh)
 export const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
 export const median = xs => { const s = [...xs].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2 }
 
@@ -358,7 +367,7 @@ function resetCurve(out, i, a, b, reset, T) {
   for (let s = firstAfter; s < SUB; s++) out[i * SUB + s] = lerpPos(reset.to, b, (s - firstAfter) / (SUB - firstAfter))
 }
 
-// A racer at fractional time tt: position on the curve; speed, time into lap and slip linear between samples;
+// A racer at fractional time tt: position on the curve; speed, time into lap, slip and drift linear between samples;
 // gear and lap stepped (from the sample at or before tt, so a lap starts at the line, with its timer); race position
 // stepped from the nearer sample, so a place change shows when it happened rather than up to a sample late.
 export function at(race, racer, tt) {
@@ -380,8 +389,9 @@ export function at(race, racer, tt) {
     : racer.stepReset[step] ? resetStepPos(a, b, racer.stepReset[step], T[i0], T[i1], tt)
     : { x: a.x, y: a.y, z: a.z }
   const slip = a.slip && b.slip ? a.slip.map((v, k) => v + (b.slip[k] - v) * f) : a.slip
+  const drift = a.drift != null && b.drift != null ? lerp('drift') : a.drift
   const position = (f < 0.5 ? a : b).position ?? a.position
-  return { ...a, ...pos, position, speed_kmh: lerp('speed_kmh'), lap_time_ms: lapTime, slip }
+  return { ...a, ...pos, position, speed_kmh: lerp('speed_kmh'), lap_time_ms: lapTime, slip, drift }
 }
 
 // index of the sample nearest time tt
@@ -419,11 +429,13 @@ export function lapStart(race, racer, L) {
 // order: front left, front right, rear left, rear right, side left, side right, engine, then unnamed ones).
 // Version 3 adds per racer `resets`: [{ t_ms, from, to }], race clock and decimeter positions, seen by the plugin as
 // they happen. Earlier versions have none, and none are shown: guessing them from the samples was too unreliable.
+// Version 4 adds per sample `hdg` (where the car points, whole degrees 0..359, 0 = +z, 90 = +x) and `drift` (where it
+// moves relative to that, -180..180, + right, 0 below 5 km/h). Lines can be colored by drift; hdg isn't shown yet.
 const DECIMETERS_PER_METER = 10
 const metersOf = ([x, y, z]) => ({ x: x / DECIMETERS_PER_METER, y: y / DECIMETERS_PER_METER, z: z / DECIMETERS_PER_METER })
 export function fromStored(file, raceRow) {
   const version = file?.version
-  if (![1, 2, 3].includes(version) ||!Array.isArray(file.t_ms) || !Array.isArray(file.racers)) {
+  if (![1, 2, 3, 4].includes(version) ||!Array.isArray(file.t_ms) || !Array.isArray(file.racers)) {
     throw new Error(`replay format ${version} isn't one this page can read; try reloading for a newer version of the site`)
   }
   const roster = raceRow.results_roster || []
@@ -440,6 +452,7 @@ export function fromStored(file, raceRow) {
         slot, name: entry.name ?? `Racer ${slot + 1}`, car: entry.car ?? '', ai: !!entry.ai, quit: !!entry.quit, lap: done + 1, position: racer.pos[k],
         lap_time_ms: clock - (ends[done - 1] ?? 0), last_lap_ms: racer.laps_ms[done - 1] ?? 0,
         x: racer.x[k] / 10, y: racer.y[k] / 10, z: racer.z[k] / 10, speed_kmh: racer.kmh[k], gear: racer.gear[k], slip: racer.slip[k]?.map(v => v / 100),
+        drift: racer.drift?.[k] ?? null,
         health: racer.hp?.[k] ?? null, damage: racer.dmg?.[k]?.map(v => v / 100) ?? null,
       }]
     }),

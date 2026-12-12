@@ -7,24 +7,14 @@
       <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-x-8 gap-y-3">
         <div v-for="col in columns" :key="col.title">
           <div class="ov text-brand-accent-dark mb-1">{{ col.title }}</div>
-          <div class="flex flex-col">
-            <!-- Three shapes here, picked per link: a real link (router-link
-                 or <a>) for navigation, a <button> for an in-place action
-                 (Export — no navigation, just triggers a download), and a
-                 <label> wrapping a hidden file input for Import (a file
-                 picker can only be opened from a real user gesture on a
-                 form control, so this has to be a label+input, not a click
-                 handler that calls .click() itself). The plain <span> case
-                 stays for the keyboard-shortcut hints below, which
-                 aren't clickable at all — cursor-pointer is added to the
-                 other three, but deliberately left off those, since they
-                 don't do anything when clicked and shouldn't look like
-                 they do. The v-for has to sit on the <template> wrapper
-                 rather than each branch individually — v-if/else-if/else
-                 only chain across sibling *elements*, so each branch would
-                 otherwise need its own identical v-for (and `link` wouldn't
-                 exist yet for Vue to even evaluate their v-if conditions
-                 against). -->
+          <div class="flex" :class="col.iconOnly ? 'flex-row gap-1 -ml-2.5' : 'flex-col'">
+            <!-- Two shapes here, picked per link: a real link (router-link
+                 or <a>) for navigation, and a <button> for the feedback
+                 modal. The plain <span> case stays for the keyboard-shortcut
+                 hints, which aren't clickable, so they get no cursor-pointer.
+                 The v-for sits on the <template> wrapper because v-if/else-if
+                 only chain across sibling elements. An iconOnly column shows
+                 just big icons, with the label as hover text and aria-label. -->
             <template v-for="link in col.links" :key="link.label">
               <component
                 v-if="!link.action"
@@ -33,27 +23,20 @@
                 :href="link.href"
                 :target="link.href ? '_blank' : undefined"
                 :rel="link.href ? 'noopener noreferrer' : undefined"
-                class="flex min-h-[24px] items-center gap-1.5 text-[13px] text-white/70 hover:text-white"
-                :class="{ 'cursor-pointer': link.to || link.href }"
-              ><span v-if="link.icon" class="inline-block w-[13px] h-[13px] shrink-0" v-html="link.icon"></span>{{ link.label }}</component>
-              <button
-                v-else-if="link.action === 'export'"
-                type="button"
-                class="flex min-h-[24px] items-center text-[13px] text-white/70 hover:text-white cursor-pointer"
-                @click="exportJson"
-              >{{ link.label }}</button>
+                :title="col.iconOnly ? link.label : undefined"
+                :aria-label="col.iconOnly ? link.label : undefined"
+                class="flex items-center gap-1.5 text-[13px] sm:text-[15px] text-white/70 hover:text-white"
+                :class="[col.iconOnly ? 'justify-center min-w-[44px] min-h-[44px]' : 'min-h-[24px]', { 'cursor-pointer': link.to || link.href }]"
+              ><span v-if="link.icon" class="inline-block shrink-0" :class="col.iconOnly ? 'w-6 h-6' : 'w-[13px] h-[13px]'" v-html="link.icon"></span><template v-if="!col.iconOnly">{{ link.label }}</template></component>
               <button
                 v-else-if="link.action === 'feedback' && auth.isAuthenticated"
                 type="button"
-                class="flex min-h-[24px] items-center gap-1.5 text-[13px] text-white/70 hover:text-white cursor-pointer"
+                :title="col.iconOnly ? link.label : undefined"
+                :aria-label="col.iconOnly ? link.label : undefined"
+                class="flex items-center gap-1.5 text-[13px] sm:text-[15px] text-white/70 hover:text-white cursor-pointer"
+                :class="col.iconOnly ? 'justify-center min-w-[44px] min-h-[44px]' : 'min-h-[24px]'"
                 @click="openFeedback"
-              ><span class="inline-block w-[13px] h-[13px] shrink-0" v-html="link.icon"></span>{{ link.label }}</button>
-              <label
-                v-else-if="link.action === 'import'"
-                class="flex min-h-[24px] items-center text-[13px] text-white/70 hover:text-white cursor-pointer"
-              >{{ link.label }}
-                <input type="file" accept="application/json" class="hidden" @change="importJson" />
-              </label>
+              ><span class="inline-block shrink-0" :class="col.iconOnly ? 'w-6 h-6' : 'w-[13px] h-[13px]'" v-html="link.icon"></span><template v-if="!col.iconOnly">{{ link.label }}</template></button>
             </template>
           </div>
         </div>
@@ -61,10 +44,9 @@
 
       <div class="flex flex-col sm:flex-row justify-between sm:items-end gap-3 mt-3">
         <div class="max-w-md">
-          <p class="text-[11px] leading-relaxed text-white/55 m-0">
+          <p class="text-[11px] sm:text-[13px] leading-relaxed text-white/55 m-0">
             A personal timing archive for Wreckfest. Not affiliated with Bugbear Entertainment or
-            THQ Nordic — track names, layouts and vehicle names are theirs. Your log is yours:
-            export it whole, any time.
+            THQ Nordic — track names, layouts and vehicle names are theirs.
           </p>
           <div class="flex items-center gap-3 mt-2">
             <span class="ov text-white/40">Powered by</span>
@@ -97,18 +79,7 @@
 </template>
 
 <script>
-// Export/Import here duplicate TrackListPage.vue's own onExport/onImport
-// almost verbatim (same downloadJson/readJsonFile utils, same race-field
-// whitelist, same toasts) — the footer versions exist so the actions are
-// reachable from anywhere on the site, not just the Tracks page, matching
-// the footer's own promise a few lines down ("Your log is yours: export it
-// whole, any time"), which nothing here actually backed until now: these
-// two links previously had no `to`/`href` at all, so they always rendered
-// as inert, unclickable <span>s.
-import { getAllRaces, bulkInsertRaces } from '../services/raceService.js'
 import { authStore } from '../stores/authStore.js'
-import { downloadJson, readJsonFile } from '../utils/exportImport.js'
-import { pushToast } from '../stores/toastStore.js'
 import { openFeedback } from '../stores/feedbackStore.js'
 import supabaseIcon from '../assets/icons/supabase.svg?raw'
 import githubIcon from '../assets/icons/github.svg?raw'
@@ -140,14 +111,12 @@ export default {
         ] },
         { title: 'Your data', links: [
           { label: 'Profile', to: '/settings/profile' },
-          { label: 'API keys', to: '/settings/api-keys' },
-          { label: 'Export JSON', action: 'export' },
-          { label: 'Import JSON', action: 'import' }
+          { label: 'API keys', to: '/settings/api-keys' }
         ] },
         { title: 'Telemetry Plugin', links: [
           { label: 'Setup guide', to: '/plugin' }
         ] },
-        { title: 'Contact Us', links: [
+        { title: 'Contact Us', iconOnly: true, links: [
           { label: 'Email', href: 'mailto:ampp33@gmail.com', icon: emailIcon },
           { label: 'Discord', href: 'https://discord.gg/j7c4JCtxVs', icon: discordIcon },
           // Only rendered when signed in, since the feedback modal only exists then.
@@ -157,49 +126,7 @@ export default {
     }
   },
   methods: {
-    openFeedback,
-    async exportJson() {
-      if (!authStore.user) {
-        pushToast('Sign in to export your races', 'error')
-        return
-      }
-      try {
-        const races = await getAllRaces({ userId: authStore.user.id })
-        downloadJson(`wreckfest-races-${Date.now()}.json`, { races })
-        pushToast('Exported races', 'success')
-      } catch (err) {
-        pushToast(err.message || 'Export failed', 'error')
-      }
-    },
-    async importJson(event) {
-      const file = event.target.files && event.target.files[0]
-      if (!file) return
-      try {
-        const parsed = await readJsonFile(file)
-        const races = parsed && Array.isArray(parsed.races) ? parsed.races : null
-        if (!races || !races.length) {
-          pushToast('No races found in file', 'error')
-          return
-        }
-        const userId = authStore.user && authStore.user.id
-        const cleaned = races.map(r => ({
-          datetime: r.datetime,
-          track_variation_id: r.track_variation_id,
-          vehicle_id: r.vehicle_id || null,
-          tuning: r.tuning ?? null,
-          place: r.place || null,
-          lap_time_ms: r.lap_time_ms ?? null,
-          total_time_ms: r.total_time_ms ?? null,
-          notes: r.notes || null
-        }))
-        await bulkInsertRaces(cleaned, userId)
-        pushToast(`Imported ${cleaned.length} races`, 'success')
-      } catch (err) {
-        pushToast(err.message || 'Import failed', 'error')
-      } finally {
-        event.target.value = ''
-      }
-    }
+    openFeedback
   }
 }
 </script>

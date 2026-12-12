@@ -348,7 +348,7 @@
                   <td v-if="isSignedIn" class="w-px p-0">
                     <FavoriteStar compact :race-id="race.id" />
                   </td>
-                  <td v-if="columnVisibility.isVisible('date')" class="px-3.5 py-2 whitespace-nowrap tabular text-xs text-brand-muted dark:text-brand-muted-dark">
+                  <td v-if="columnVisibility.isVisible('date')" class="px-3.5 py-2 whitespace-nowrap tabular text-brand-muted dark:text-brand-muted-dark">
                     <span class="inline-flex items-center gap-1">
                       {{ formatDateTime(race.datetime) }}
                       <span

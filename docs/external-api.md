@@ -133,7 +133,7 @@ Example: `{"shifting": "manual", "abs": "half", "traction_control": "off", "stab
 
 #### `parts` shape
 
-Stored as-is. All three keys are optional; anything the plugin couldn't
+Stored as-is. All four keys are optional; anything the plugin couldn't
 resolve is simply absent.
 
 | Key            | Value |
@@ -141,6 +141,7 @@ resolve is simply absent.
 | `engine`       | `"street"`, `"sport"` or `"race"`, or the raw engine part name for engines that don't fit that pattern (e.g. `"bigrig"`). |
 | `engine_parts` | Object of engine sub-part → raw preset name, e.g. `{"air_filter": "racing", "pistons": "sport"}`. Sub-parts seen: `air_filter`, `cooling`, `intake_manifold`, `fuel_system`, `ignition`, `exhaust`, `exhaust_manifold`, `valves`, `camshaft`, `pistons`. Presets seen: `"stock"`, `"street"`, `"sport"`, `"racing"`. |
 | `armor`        | Object of armor slot → `{"name": <display name in the game's language, or null>, "weight_kg": <integer kg the part adds to the car — 0 for "None" parts — or null>}`. Slots: `front_bumper`, `rear_bumper`, `roll_cage`, `side_protector`, `window_bars`. |
+| `visual`       | Object of cosmetic slot → display name in the game's language, or null. Slots: `front_wheels`, `rear_wheels` (separate parts; they can differ). Sent by plugin builds from 2026-12-12 on. |
 
 Example: `{"engine": "street", "engine_parts": {"air_filter": "racing", "pistons": "sport"}, "armor": {"front_bumper": {"name": "Mesh Guard", "weight_kg": 20}, "side_protector": {"name": "Combat Bars", "weight_kg": 120}}}`.
 

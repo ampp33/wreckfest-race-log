@@ -27,7 +27,12 @@ export const ARMOR_PARTS = [
   { key: 'window_bars', label: 'Window bars' }
 ]
 
-const TIER_LABELS = { stock: 'Stock', street: 'Street', sport: 'Sport', race: 'Race' }
+export const VISUAL_PARTS = [
+  { key: 'front_wheels', label: 'Front Wheels' },
+  { key: 'rear_wheels', label: 'Rear Wheels' }
+]
+
+const TIER_LABELS ={ stock: 'Stock', street: 'Street', sport: 'Sport', race: 'Race' }
 
 // The plugin sends the game's raw preset names ("racing", not "race"), and
 // the engine can be a raw part name that fits no tier (e.g. "bigrig").
@@ -74,4 +79,11 @@ export function armorParts(parts) {
     const fill = weightKg > 0 ? weightKg / MAX_ARMOR_WEIGHT_KG : null
     return { key, label, name: a.name || (weightKg === 0 ? 'None' : '—'), weightKg, fill }
   })
+}
+
+// [{ key, label, name }] — name is '—' when unreported (races logged before
+// the plugin sent it) or unresolved (null).
+export function visualParts(parts) {
+  const visual = parts?.visual || {}
+  return VISUAL_PARTS.map(({ key, label }) => ({ key, label, name: visual[key] || '—' }))
 }
