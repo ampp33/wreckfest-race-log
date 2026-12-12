@@ -7,6 +7,10 @@
       How you show up to other racers on the community leaderboards, track pages and race lists.
     </p>
 
+    <p v-if="auth.needsDisplayName" role="alert" class="font-body text-[15px] font-semibold text-brand-accent dark:text-brand-accent-dark mb-6 max-w-2xl">
+      You must choose a display name before you can use the app. Set it below to your Wreckfest username.
+    </p>
+
     <p v-if="!auth.profile" class="font-body text-[15px] text-brand-muted dark:text-brand-muted-dark">
       Couldn't load your profile. Try refreshing the page.
     </p>

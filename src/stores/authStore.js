@@ -28,6 +28,12 @@ export const authStore = reactive({
 
   get isBanned() {
     return this.banned
+  },
+
+  // Still on the auto-assigned "Driver-<hex>" name from wf1.default_display_name():
+  // the app keeps them on the profile page until they pick a real one.
+  get needsDisplayName() {
+    return /^Driver-[0-9a-f]+$/.test(this.profile?.display_name ?? '')
   }
 })
 
