@@ -8,7 +8,7 @@
     </p>
 
     <p v-if="auth.needsDisplayName" role="alert" class="font-body text-[15px] font-semibold text-brand-accent dark:text-brand-accent-dark mb-6 max-w-2xl">
-      You must choose a display name before you can use the app. Set it below to your Wreckfest username.
+      You must set your Wreckfest Username before you can use the app, see below.
     </p>
 
     <p v-if="!auth.profile" class="font-body text-[15px] text-brand-muted dark:text-brand-muted-dark">
@@ -16,17 +16,17 @@
     </p>
 
     <div v-else class="space-y-10 max-w-2xl">
-      <!-- Display name -->
+      <!-- Wreckfest username -->
       <section class="rule-top pt-4">
         <h2 class="font-heading font-normal tracking-normal leading-none text-display-sm text-brand-text dark:text-brand-text-dark mb-3">
-          Display <em class="signal">name</em>
+          Wreckfest <em class="signal">Username</em>
         </h2>
 
         <p
           v-if="isAutoAssignedName"
           class="font-body text-[14px] text-brand-accent dark:text-brand-accent-dark mb-3"
         >
-          You're showing up as <b>{{ auth.profile.display_name }}</b>. Pick a name other racers will recognize.
+          Please specify the username you use when play Wreckfest (Steam/Epic username).
         </p>
 
         <form class="flex items-end gap-3" @submit.prevent="onSaveName">
