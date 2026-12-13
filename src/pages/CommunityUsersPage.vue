@@ -32,7 +32,7 @@
           </div>
           <div class="col-span-2 min-w-0">
             <div class="ov text-brand-accent dark:text-brand-accent-dark">Most raced server</div>
-            <div class="text-brand-secondary dark:text-brand-secondary-dark"><ServerName v-if="u.top_server" :name="u.top_server" /><template v-else>—</template></div>
+            <div class="text-brand-secondary dark:text-brand-secondary-dark"><ServerName v-if="u.top_server" class="mt-1" :name="u.top_server" /><template v-else>—</template></div>
           </div>
         </div>
       </div>
