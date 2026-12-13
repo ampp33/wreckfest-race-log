@@ -87,3 +87,15 @@ export function visualParts(parts) {
   const visual = parts?.visual || {}
   return VISUAL_PARTS.map(({ key, label }) => ({ key, label, name: visual[key] || '—' }))
 }
+
+// [{ label, value }] in the game's garage format ("250 hp @ 6000"); only the
+// stats the plugin reported, so [] for races logged before it sent them.
+export function carStats(parts) {
+  const s = parts?.stats || {}
+  const at = (v, rpm, unit) => (rpm != null ? `${v} ${unit} @ ${rpm}` : `${v} ${unit}`)
+  return [
+    s.power_hp != null && { label: 'Power', value: at(s.power_hp, s.power_rpm, 'hp') },
+    s.torque_nm != null && { label: 'Torque', value: at(s.torque_nm, s.torque_rpm, 'Nm') },
+    s.weight_kg != null && { label: 'Weight', value: `${s.weight_kg} kg` }
+  ].filter(Boolean)
+}

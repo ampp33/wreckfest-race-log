@@ -62,6 +62,13 @@
             <span class="text-right text-brand-secondary dark:text-brand-secondary-dark">{{ v.name }}</span>
           </template>
         </div>
+
+        <div v-if="stats.length" class="flex justify-between gap-3 border-t border-brand-border dark:border-brand-border-dark pt-2.5">
+          <div v-for="s in stats" :key="s.label">
+            <div class="ov text-brand-muted dark:text-brand-muted-dark">{{ s.label }}</div>
+            <div class="font-bold tabular whitespace-nowrap">{{ s.value }}</div>
+          </div>
+        </div>
       </div>
     </Teleport>
   </span>
@@ -70,7 +77,7 @@
 <script setup>
 import { ref, computed, nextTick } from 'vue'
 import { useEventListener } from '../composables/useEventListener.js'
-import { hasParts, performanceParts, armorParts, visualParts } from '../utils/partsInfo.js'
+import { hasParts, performanceParts, armorParts, visualParts, carStats } from '../utils/partsInfo.js'
 
 const props = defineProps({
   // A race's or roster entry's `parts` object (see docs/external-api.md);
@@ -81,6 +88,7 @@ const props = defineProps({
 const performance = computed(() => performanceParts(props.parts))
 const armor = computed(() => armorParts(props.parts))
 const visual = computed(() => visualParts(props.parts))
+const stats = computed(() => carStats(props.parts))
 const summary = computed(() => {
   const engine = performance.value[0]
   const fitted = armor.value.filter(a => a.weightKg > 0)
