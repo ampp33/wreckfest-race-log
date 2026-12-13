@@ -12,7 +12,7 @@
     <p v-else-if="error" class="text-sm text-brand-accent dark:text-brand-accent-dark">{{ error }}</p>
     <template v-else>
     <!-- Card layout (mobile) -->
-    <div class="sm:hidden divide-y divide-brand-border dark:divide-brand-border-dark border-y border-brand-border dark:border-brand-border-dark">
+    <div class="lg:hidden divide-y divide-brand-border dark:divide-brand-border-dark border-y border-brand-border dark:border-brand-border-dark">
       <div v-for="u in users" :key="u.user_id" class="py-3">
         <div class="flex items-baseline justify-between gap-3">
           <router-link
@@ -39,7 +39,7 @@
     </div>
 
     <!-- Table layout (desktop) -->
-    <div class="hidden sm:block">
+    <div class="hidden lg:block">
       <table class="w-full text-sm">
         <thead>
           <tr class="text-left ov ov-lg text-brand-accent dark:text-brand-accent-dark border-b-2 border-brand-strong dark:border-brand-strong-dark">

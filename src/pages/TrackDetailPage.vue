@@ -200,7 +200,7 @@
           <h2 class="font-heading font-normal tracking-normal leading-none text-display-sm text-brand-text dark:text-brand-text-dark">
             Logged races
           </h2>
-          <div class="hidden sm:flex items-center gap-3">
+          <div class="hidden lg:flex items-center gap-3">
             <span class="ov text-brand-muted dark:text-brand-muted-dark">{{ filteredRaces.length }} at this variation</span>
             <ColumnFilterMenu
               label="Columns"
@@ -215,11 +215,11 @@
               :options="columnOptions"
             />
           </div>
-          <span class="sm:hidden ov text-brand-muted dark:text-brand-muted-dark">{{ filteredRaces.length }} at this variation</span>
+          <span class="lg:hidden ov text-brand-muted dark:text-brand-muted-dark">{{ filteredRaces.length }} at this variation</span>
         </div>
 
         <!-- Card layout (mobile) -->
-        <div class="sm:hidden">
+        <div class="lg:hidden">
           <RaceRow
             v-for="race in sortedRaces"
             :key="race.id"
@@ -248,7 +248,7 @@
 
         <!-- Table layout (desktop) — no scroll box of its own; a table too
              wide for the page widens the page instead (see .wide-table-page). -->
-        <div class="hidden sm:block">
+        <div class="hidden lg:block">
           <table class="min-w-full text-sm">
             <thead class="text-left ov ov-lg text-brand-accent dark:text-brand-accent-dark">
               <tr>

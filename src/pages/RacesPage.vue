@@ -92,7 +92,7 @@
               @click="pageSize = size; currentPage = 1"
             >{{ size }}</button>
           </div>
-          <span class="hidden sm:inline-flex">
+          <span class="hidden lg:inline-flex">
             <ColumnFilterMenu
               label="Columns"
               heading="Columns to Display"
@@ -117,7 +117,7 @@
 
       <div v-else>
         <!-- Card layout (mobile) -->
-        <div class="sm:hidden divide-y divide-brand-border dark:divide-brand-border-dark">
+        <div class="lg:hidden divide-y divide-brand-border dark:divide-brand-border-dark">
           <div v-for="race in pageRows" :key="race.id" class="py-3">
             <!-- The row stays put while editing; the form opens below it. -->
             <div class="flex items-start gap-2">
@@ -241,7 +241,7 @@
 
         <!-- Table layout (desktop) — no scroll box of its own; a table too
              wide for the page widens the page instead (see .wide-table-page). -->
-        <div class="hidden sm:block">
+        <div class="hidden lg:block">
           <table class="w-full text-sm">
             <thead>
               <tr class="text-left ov ov-lg text-brand-accent dark:text-brand-accent-dark border-b-2 border-brand-strong dark:border-brand-strong-dark">
