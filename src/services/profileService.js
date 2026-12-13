@@ -60,7 +60,7 @@ export async function updateMyProfile(userId, { displayName, isPublic }) {
 
 // The database enforces the name rules (see wf1.profiles in schema.sql);
 // this just turns its error codes into something worth showing a person.
-function profileErrorMessage(error) {
+export function profileErrorMessage(error) {
   if (error.code === '23505') return 'That name is already taken.'
   if (error.code === '23514') return 'Names are 3–24 characters, with no spaces at the start or end.'
   return error.message || 'Failed to save profile'

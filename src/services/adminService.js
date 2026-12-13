@@ -1,4 +1,5 @@
 import { supabase } from './supabase.js'
+import { profileErrorMessage } from './profileService.js'
 
 export async function getAllUsers() {
   const { data, error } = await supabase.rpc('get_all_users_with_roles')
@@ -37,6 +38,16 @@ export async function setUserBanned(userId, banned) {
     banned
   })
   if (error) throw error
+}
+
+// Renames another user. The database enforces the same name rules as the
+// profile settings page, so its errors get the same messages.
+export async function setUserDisplayName(userId, displayName) {
+  const { error } = await supabase.rpc('set_user_display_name', {
+    target_user_id: userId,
+    new_display_name: displayName.trim()
+  })
+  if (error) throw new Error(profileErrorMessage(error))
 }
 
 export async function getAllApiKeys() {

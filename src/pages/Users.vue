@@ -105,7 +105,7 @@
                 <button
                   type="button"
                   class="min-h-[44px] min-w-[44px] flex items-center justify-center text-brand-muted dark:text-brand-muted-dark hover:text-brand-accent dark:hover:text-brand-accent-dark"
-                  title="Change role"
+                  title="Edit name or role"
                   @click="openDialog(user)"
                 >
                   <span class="w-4 h-4 inline-block" v-html="editIcon"></span>
@@ -223,7 +223,7 @@
                       <button
                         type="button"
                         class="min-h-[44px] min-w-[44px] flex items-center justify-center text-brand-muted dark:text-brand-muted-dark hover:text-brand-accent dark:hover:text-brand-accent-dark"
-                        title="Change role"
+                        title="Edit name or role"
                         @click="openDialog(user)"
                       >
                         <span class="w-4 h-4 inline-block" v-html="editIcon"></span>
@@ -284,15 +284,33 @@
         class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm"
         @click.self="closeDialog"
       >
-        <div class="bg-brand-surface dark:bg-brand-surface-dark rounded border border-brand-border dark:border-brand-border-dark shadow-xl w-72 p-5">
+        <form
+          class="bg-brand-surface dark:bg-brand-surface-dark rounded border border-brand-border dark:border-brand-border-dark shadow-xl w-80 max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-2rem)] overflow-y-auto p-5"
+          @submit.prevent="confirmChange"
+        >
           <h2 class="font-display font-black tracking-tighter leading-none text-display-sm text-brand-accent dark:text-brand-accent-dark mb-1">
-            Change <em class="signal">role</em>
+            Edit <em class="signal">user</em>
           </h2>
           <p class="font-body text-[15px] text-brand-muted dark:text-brand-muted-dark mb-4 break-all">
-            <span class="block text-brand-text dark:text-brand-text-dark">{{ dialog.user?.display_name }}</span>
             {{ dialog.user?.email }}
           </p>
 
+          <label for="admin-display-name" class="block font-body font-medium uppercase tracking-widest text-[11px] text-brand-muted dark:text-brand-muted-dark mb-1">Display name</label>
+          <input
+            id="admin-display-name"
+            v-model="dialog.displayName"
+            type="text"
+            maxlength="24"
+            autocomplete="off"
+            spellcheck="false"
+            class="w-full min-h-[44px] px-3 text-base sm:text-sm border border-brand-border dark:border-brand-border-dark bg-brand-bg dark:bg-brand-bg-dark text-brand-text dark:text-brand-text-dark focus:outline-none focus:border-brand-accent dark:focus:border-brand-accent-dark"
+            @input="dialog.error = null"
+          />
+          <p class="mt-1 text-xs" :class="dialog.error ? 'text-red-500' : 'text-brand-muted dark:text-brand-muted-dark'">
+            {{ dialog.error || '3–24 characters, unique.' }}
+          </p>
+
+          <div class="mt-4 mb-1 font-body font-medium uppercase tracking-widest text-[11px] text-brand-muted dark:text-brand-muted-dark">Role</div>
           <div class="space-y-2 mb-5">
             <label
               v-for="role in availableRoles"
@@ -321,15 +339,14 @@
               Cancel
             </button>
             <button
-              type="button"
+              type="submit"
               class="font-display font-black uppercase tracking-widest bg-brand-accent text-white px-4 py-1.5 rounded-none hover:opacity-85 active:opacity-70 transition-opacity disabled:opacity-50 text-sm"
-              :disabled="saving || dialog.selectedRole === dialog.user?.role"
-              @click="confirmChange"
+              :disabled="saving || !dialogChanged"
             >
               {{ saving ? 'Saving…' : 'OK' }}
             </button>
           </div>
-        </div>
+        </form>
       </div>
     </teleport>
   </div>
@@ -349,7 +366,7 @@ import {
 } from 'chart.js'
 import { authStore } from '../stores/authStore.js'
 import { prefsStore } from '../stores/prefsStore.js'
-import { getAllUsers, getRaceLogBins, getUserActivityBins, setUserRole, setUserBanned } from '../services/adminService.js'
+import { getAllUsers, getRaceLogBins, getUserActivityBins, setUserRole, setUserBanned, setUserDisplayName } from '../services/adminService.js'
 import { bucketUnit, growthBuckets, countPerBucket, runningTotalPerBucket, activeUsersPerBucket } from '../utils/chartBuckets.js'
 import { getTotalRaceCount } from '../services/publicStatsService.js'
 import { pushToast } from '../stores/toastStore.js'
@@ -376,7 +393,7 @@ const totalRaces = ref(0)
 const usersRange = ref('30d')
 const racesRange = ref('30d')
 const saving = ref(false)
-const dialog = ref({ open: false, user: null, selectedRole: null })
+const dialog = ref({ open: false, user: null, selectedRole: null, displayName: '', error: null })
 const confirmBanId = ref(null)
 const banningId = ref(null)
 const availableRoles = [
@@ -620,18 +637,40 @@ watch(usersRange, onUsersRangeChange)
 watch(racesRange, loadRaceGrowth)
 
 function openDialog(user) {
-  dialog.value = { open: true, user, selectedRole: user.role }
+  dialog.value = { open: true, user, selectedRole: user.role, displayName: user.display_name ?? '', error: null }
 }
 function closeDialog() {
-  dialog.value = { open: false, user: null, selectedRole: null }
+  dialog.value = { open: false, user: null, selectedRole: null, displayName: '', error: null }
 }
+const nameChanged = computed(() => {
+  const { user, displayName } = dialog.value
+  return !!user && displayName.trim() !== (user.display_name ?? '')
+})
+const dialogChanged = computed(() => nameChanged.value || dialog.value.selectedRole !== dialog.value.user?.role)
+// Saves the name first: it's the change most likely to be refused (taken or
+// badly formed), and a refusal keeps the dialog open with the reason under
+// the field, before the role has been touched.
 async function confirmChange() {
+  if (!dialogChanged.value || saving.value) return
   const { user, selectedRole } = dialog.value
+  const newName = dialog.value.displayName.trim()
   saving.value = true
   try {
-    await setUserRole(user.id, selectedRole)
-    user.role = selectedRole
-    pushToast(`${user.display_name || user.email} is now ${selectedRole}`, 'success')
+    if (nameChanged.value) {
+      try {
+        await setUserDisplayName(user.id, newName)
+      } catch (err) {
+        dialog.value.error = err.message
+        return
+      }
+      pushToast(`${user.display_name || user.email} is now named ${newName}`, 'success')
+      user.display_name = newName
+    }
+    if (selectedRole !== user.role) {
+      await setUserRole(user.id, selectedRole)
+      user.role = selectedRole
+      pushToast(`${user.display_name || user.email} is now ${selectedRole}`, 'success')
+    }
     closeDialog()
   } catch (err) {
     pushToast(err.message || 'Failed to update role', 'error')
