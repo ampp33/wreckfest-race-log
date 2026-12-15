@@ -22,10 +22,10 @@
       <div class="who"><span class="big">P{{ card.sample.position }}</span><span>{{ card.name }}</span></div>
       <dl>
         <template v-for="[k, v] in card.rows" :key="k"><dt>{{ k }}</dt><dd>{{ v }}</dd></template>
-        <dt :title="card.approx ? APPROX_TITLE : null">Slip{{ card.approx ? ' ≈' : '' }}</dt>
+        <dt :title="card.approx ? APPROX_TITLE : null">Slip<span v-if="card.approx" class="approxmark"> ≈</span></dt>
         <dd>{{ maxSlip(card.sample) == null ? '—' : fmtPct(maxSlip(card.sample)) }} <span class="wheels" style="margin-left: 6px"><i v-for="(bg, w) in wheels(card.sample.slip)" :key="w" :style="{ background: bg }"></i></span></dd>
       </dl>
-      <div v-if="card.approx" class="note">≈ Approximate: only {{ recorderName }}'s slip is exact in this replay.</div>
+      <div v-if="card.approx" class="note"><span class="approxmark">≈</span> Approximate: only {{ recorderName }}'s slip is exact in this replay.</div>
     </div>
 
     <header id="bar" ref="bar" class="glass">
@@ -1353,7 +1353,8 @@ tr.compare + tr.setup td:first-child { box-shadow: inset 3px 0 0 var(--s2); }
 .cartip dl { display: grid; grid-template-columns: auto auto; gap: 3px 14px; margin: 0; align-items: center; }
 .cartip dt { color: var(--faint); font-size: 11.5px; letter-spacing: .2em; text-transform: uppercase; }
 .cartip dd { margin: 0; text-align: right; color: var(--fg); font-weight: 700; font-variant-numeric: tabular-nums; }
-.cartip .note { max-width: 220px; color: var(--faint); font-size: 11.5px; line-height: 1.35; }
+.cartip .approxmark { font-size: 16px; letter-spacing: 0; color: var(--fg); }
+.cartip .note { max-width: 220px; white-space: normal; color: var(--faint); font-size: 11.5px; line-height: 1.35; }
 
 /* ================================================================ compact layout (phones; see `compact` in the script) */
 .cbtn { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; min-width: 36px; height: 36px; padding: 0 8px;
