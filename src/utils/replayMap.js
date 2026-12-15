@@ -136,7 +136,17 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
   over.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none'
   canvas.after(over)
   const ctx = over.getContext('2d')
-  const token = name => getComputedStyle(canvas).getPropertyValue(name).trim()
+  // The page's color tokens, read once per theme: getComputedStyle every frame forces a style recalc right after Vue
+  // has updated the page. The site's theme is a class on <html> (prefsStore), so a change of its classes clears them.
+  const tokens = new Map()
+  let tokensFor = null
+  const token = name => {
+    const theme = document.documentElement.className
+    if (theme !== tokensFor) { tokens.clear(); tokensFor = theme }
+    let value = tokens.get(name)
+    if (value === undefined) tokens.set(name, value = getComputedStyle(canvas).getPropertyValue(name).trim())
+    return value
+  }
 
   let race = null, elevation = 1, finish = null, finishBadges = []   // badges: [[x, y]] on screen, for hover
   let dots = []   // [{ ri, x, y, rad }] the cars' dots on screen as last drawn, topmost last, for hover
@@ -274,6 +284,9 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     views: new PaddedOrbitView({ orbitAxis: 'Y', fovy: 35 }),
     controller: { doubleClickZoom: false, inertia: false, keyboard: false },
     pickingRadius: 8,
+    // on touch screens, at most 1.5 device pixels per CSS pixel: a 3x phone screen would draw 4x the pixels for
+    // little visible gain, and its GPU can't keep up; mouse-driven screens draw at their full resolution
+    useDevicePixels: matchMedia('(hover: none) and (pointer: coarse)').matches ? Math.min(devicePixelRatio || 1, 1.5) : true,
     // fatal only when deck never got a GPU device (no WebGL); a later error (a layer's) is logged and drawing goes on
     onError: err => {
       console.error(err)

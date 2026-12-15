@@ -121,13 +121,13 @@ that without a 404-page hack.
 
 | Path | Access | Page |
 | --- | --- | --- |
-| `/` | public | Marketing landing page (redirects to the leaderboard when signed in) |
+| `/` | public | Marketing landing page (redirects to the community page when signed in) |
 | `/login` | public | Email / Google / Discord sign-in and sign-up |
 | `/plugin` | public | Telemetry plugin install instructions |
 | `/getting-started` | auth | In-app guide: shortcuts, plugin, annotations, charts |
 | `/news` | auth | Changelog / release notes |
 | `/notifications` | auth | All notifications; marks unread ones read on load |
-| `/community/leaderboard` | public | Most races (top 25 drivers) and the fastest lap on every variation, filterable by PI class and vehicle; where signed-in users land |
+| `/community` | public | Most races (top 25 drivers) and the fastest lap on every variation, filterable by PI class and vehicle; where signed-in users land |
 | `/community/stats` | public | Placeholder for site-wide stats |
 | `/community/tracks` | public | Track grid; cards open each track's all-drivers page |
 | `/community/track/:trackSlug/:variationSlug` | public | Every public driver's races at a variation, best lap and who set it |
@@ -163,7 +163,7 @@ opted out (or don't exist — deliberately the same message).
 **Scope: whose races × which view.** Every scoped page is one of three
 scopes — everyone (`/community/...`), you, or one other driver — and
 `src/utils/scope.js` holds the rules: which scope a route is in, each scope's
-views (Leaderboard only for everyone, Profile only for you), and where
+views (Community only for everyone, Profile only for you), and where
 switching scope goes (the same view, even the same track, when the new scope
 has it). The NavBar shows it two ways:
 

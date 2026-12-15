@@ -70,12 +70,14 @@ body {
   text-rendering: geometricPrecision;
 }
 
-/* Race-table pages (RacesPage, TrackDetailPage), desktop only: rather than
- * giving a wide table its own horizontal scrollbar, let the whole page grow
- * past max-w-7xl to the table's min-content width, and let the browser
- * window scroll sideways to reach it (body's overflow-x: hidden would clip
- * it otherwise). Below that width the page lays out exactly as before. */
-@media (min-width: 640px) {
+/* Table pages (RacesPage, TrackDetailPage, CommunityPage, CommunityUsersPage),
+ * lg and up only, where their tables take over from the mobile cards (a
+ * landscape phone is past sm, so a smaller breakpoint let it scroll sideways):
+ * rather than giving a wide table its own horizontal scrollbar, let the whole
+ * page grow past max-w-7xl to the table's min-content width, and let the
+ * browser window scroll sideways to reach it (body's overflow-x: hidden would
+ * clip it otherwise). Below that width the page lays out exactly as before. */
+@media (min-width: 1024px) {
   .wide-table-page {
     min-width: min-content;
   }

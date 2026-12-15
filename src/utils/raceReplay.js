@@ -372,8 +372,10 @@ function resetCurve(out, i, a, b, reset, T) {
 // stepped from the nearer sample, so a place change shows when it happened rather than up to a sample late.
 export function at(race, racer, tt) {
   const { T } = race
-  let i = T.findIndex(x => x > tt)
-  if (i === -1) i = T.length
+  // the first sample after tt (T.length if none): a binary search, as this runs many times a frame
+  let lo = 0, hi = T.length
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (T[mid] > tt) hi = mid; else lo = mid + 1 }
+  const i = lo
   const i0 = Math.max(0, i - 1), i1 = Math.min(T.length - 1, i)
   const a = racer.rows[i0], b = racer.rows[i1]
   if (!a) return b

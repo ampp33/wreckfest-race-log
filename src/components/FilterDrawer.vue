@@ -1,10 +1,10 @@
 <template>
   <Teleport to="body">
-    <!-- Only meaningful on mobile — desktop already has these filters in the
-         table's column headers. -->
+    <!-- Only below lg, where the pages show cards — at lg and up these
+         filters are already in the table's column headers. -->
     <button
       type="button"
-      class="sm:hidden fixed right-0 top-20 z-30 min-w-[44px] flex flex-col items-center gap-1.5 px-2.5 py-3 rounded-l-md bg-brand-accent dark:bg-brand-accent-dark text-white shadow-lg"
+      class="lg:hidden fixed right-0 top-20 z-30 min-w-[44px] flex flex-col items-center gap-1.5 px-2.5 py-3 rounded-l-md bg-brand-accent dark:bg-brand-accent-dark text-white shadow-lg"
       aria-haspopup="true"
       :aria-expanded="open"
       aria-label="Open filters"
@@ -29,7 +29,7 @@
     >
       <div
         v-if="open"
-        class="sm:hidden fixed inset-0 z-40 bg-black/70 backdrop-blur-sm"
+        class="lg:hidden fixed inset-0 z-40 bg-black/70 backdrop-blur-sm"
         @mousedown="close"
       ></div>
     </Transition>
@@ -44,7 +44,7 @@
     >
       <div
         v-if="open"
-        class="sm:hidden fixed inset-y-0 right-0 z-40 w-[85vw] max-w-xs h-full bg-brand-bg dark:bg-brand-bg-dark border-l border-brand-border dark:border-brand-border-dark flex flex-col"
+        class="lg:hidden fixed inset-y-0 right-0 z-40 w-[85vw] max-w-xs h-full bg-brand-bg dark:bg-brand-bg-dark border-l border-brand-border dark:border-brand-border-dark flex flex-col"
         role="dialog"
         aria-modal="true"
         aria-label="Filters"
