@@ -56,6 +56,7 @@ import { formatMsToTime } from '../utils/timeFormat.js'
 import { classLetterColor } from '../utils/piInfo.js'
 import { formatAssists } from '../utils/assistsFormat.js'
 import PartsBadge from './PartsBadge.vue'
+import { rosterOrder } from '../utils/rosterOrder.js'
 
 export default {
   name: 'RaceResultsRoster',
@@ -64,11 +65,13 @@ export default {
     // JSON array stored on the race, see README / docs/external-api.md for
     // the entry shape (position, name, car, class, best_lap_ms,
     // total_time_ms, dnf, laps_completed, and optionally tuning, assists and parts).
-    roster: { type: Array, default: () => [] }
+    roster: { type: Array, default: () => [] },
+    // The race's laps: who did them all finished, the rest are DNF.
+    lapCount: { type: Number, default: null }
   },
   computed: {
     rows() {
-      return Array.isArray(this.roster) ? this.roster : []
+      return rosterOrder(this.roster, this.lapCount)
     },
     hasTuning() {
       return this.rows.some(r => r && 'tuning' in r)

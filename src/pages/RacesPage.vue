@@ -221,6 +221,7 @@
                 divider
                 :lap-times="race.lap_times_ms"
                 :roster="race.results_roster"
+                :lap-count="race.lap_count"
                 :server-name="race.server_name || ''"
               />
             </div>
@@ -443,6 +444,7 @@
                       divider
                       :lap-times="race.lap_times_ms"
                       :roster="race.results_roster"
+                      :lap-count="race.lap_count"
                       :server-name="race.server_name || ''"
                     />
                   </td>
