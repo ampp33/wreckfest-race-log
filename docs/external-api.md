@@ -62,7 +62,7 @@ convention — field names must exactly match the SQL parameter names):
 | `server_name`        | string  | no       | Name of the online server the race was run on, exactly as the game reports it — **including** Wreckfest's color codes (`^` followed by one character, e.g. `^2`, `^:`), so the site can strip them or render the colors. Omit it for offline races. At most 256 characters; an empty string is stored as `null`. |
 | `plugin_version`     | string  | no       | Version of the companion plugin making the call (e.g. `"1.4.0"`). Stored privately with the race so we can track which plugin versions users are running, and trace bad or missing data back to the plugin release that sent it. Plugins should always send it. At most 64 characters; an empty string is stored as `null`. |
 | `parts`              | object  | no       | Engine and armor upgrades on the calling player's car, as a single JSON object — see shape below. Stored verbatim as `jsonb`. The same object may also appear in that player's `results_roster` entry. |
-| `replay`             | string  | no       | The race's per-second telemetry for the replay viewer: the replay JSON (below), **gzipped, then base64-encoded**. At most 10 MB gzipped. A replay that's too large or malformed is dropped, but the race itself is still saved (see below). Stored briefly, then moved to public storage and shown as a camera link on the race. Omit it if the race wasn't recorded. |
+| `replay`             | string  | no       | The race's per-second telemetry for the replay viewer: the replay JSON (below), **gzipped, then base64-encoded**. At most 10 MB gzipped. Stored briefly, then moved to public storage and shown as a camera link on the race. Omit it if the race wasn't recorded. |
 
 #### `replay` file shape (version 3)
 
@@ -94,7 +94,7 @@ from the race, not the file. A racer with no data in a sample has `null` at that
 Change the layout → bump `version`, and teach the site's reader (`fromStored` in
 `src/utils/raceReplay.js`) the new version before plugins send it.
 
-**Invalid `replay`:** never rejects the race. The race is saved without a replay, and the response is `{"success": true, "race_id": ..., "replay_error": ...}`, where `replay_error` is `replay must be base64`, `replay must be gzip data`, or `replay must be at most 10 MB`.
+**Invalid `replay`:** `replay must be base64`, `replay must be gzip data`, or `replay must be at most 10 MB`.
 
 #### `results_roster` entry shape
 

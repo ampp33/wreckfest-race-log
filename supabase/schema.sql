@@ -1177,7 +1177,6 @@ declare
     v_race_id            uuid;
     v_lap_count          integer;
     v_replay             bytea;
-    v_replay_error       text;
 begin
     v_key_hash := encode(sha256(api_key::bytea), 'hex');
 
@@ -1239,24 +1238,18 @@ begin
         return json_build_object('success', false, 'error', 'game_mode must be at most 32 characters');
     end if;
 
-    -- A bad replay never costs the race: it's dropped, the race is still
-    -- inserted, and the reason comes back as replay_error on success.
     if replay is not null and replay <> '' then
         begin
             v_replay := decode(replay, 'base64');
         exception when others then
-            v_replay_error := 'replay must be base64';
+            return json_build_object('success', false, 'error', 'replay must be base64');
         end;
         -- gzip only (magic bytes 1f 8b): R2 serves it as Content-Encoding: gzip, which browsers unpack
-        if v_replay_error is null
-           and (length(v_replay) < 18 or substring(v_replay from 1 for 2) <> '\x1f8b'::bytea) then
-            v_replay_error := 'replay must be gzip data';
+        if length(v_replay) < 18 or substring(v_replay from 1 for 2) <> '\x1f8b'::bytea then
+            return json_build_object('success', false, 'error', 'replay must be gzip data');
         end if;
-        if v_replay_error is null and length(v_replay) > 10 * 1024 * 1024 then
-            v_replay_error := 'replay must be at most 10 MB';
-        end if;
-        if v_replay_error is not null then
-            v_replay := null;
+        if length(v_replay) > 10 * 1024 * 1024 then
+            return json_build_object('success', false, 'error', 'replay must be at most 10 MB');
         end if;
     end if;
 
@@ -1323,9 +1316,6 @@ begin
         insert into wf1.replays (race_id, raw, size_bytes) values (v_race_id, v_replay, length(v_replay));
     end if;
 
-    if v_replay_error is not null then
-        return json_build_object('success', true, 'race_id', v_race_id, 'replay_error', v_replay_error);
-    end if;
     return json_build_object('success', true, 'race_id', v_race_id);
 end;
 $$;
