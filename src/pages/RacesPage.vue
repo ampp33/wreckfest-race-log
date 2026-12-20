@@ -205,7 +205,8 @@
                 :show-expand="!!(race.notes || race.server_name || hasLapTimes(race) || hasRoster(race))"
                 :expanded="!!expanded[race.id]"
                 @toggle-expand="toggleExpanded(race.id)"
-                :editable="isOwnRace(race)"
+                :editable="isOwnRace(race) || isAdmin"
+                :foreign="!isOwnRace(race)"
                 @edit="editing[race.id] = true"
                 @delete="onDelete(race)"
               >
@@ -416,7 +417,8 @@
                       :show-expand="!!(race.notes || race.server_name || hasLapTimes(race) || hasRoster(race))"
                       :expanded="!!expanded[race.id]"
                       @toggle-expand="toggleExpanded(race.id)"
-                      :editable="isOwnRace(race)"
+                      :editable="isOwnRace(race) || isAdmin"
+                      :foreign="!isOwnRace(race)"
                       @edit="editing[race.id] = true"
                       @delete="onDelete(race)"
                     />
@@ -597,8 +599,9 @@ const SORT_VALUE_GETTERS = {
   assists: race => formatAssists(race.assists),
   place: race => race.place,
   laps: lapCountValue,
-  lapTime: race => race.lap_time_ms,
-  totalTime: race => race.total_time_ms
+  // 0 = no time recorded: null sorts it last
+  lapTime: race => race.lap_time_ms || null,
+  totalTime: race => race.total_time_ms || null
 }
 
 function toLocalIsoMinute(isoString) {
@@ -680,6 +683,10 @@ export default {
     // Favorites are the signed-in viewer's own, on anyone's races.
     isSignedIn() {
       return !!authStore.user
+    },
+    // Admins can edit/delete anyone's race (RLS allows it too).
+    isAdmin() {
+      return authStore.isAdmin
     },
     // Every visible column, plus Actions, plus the favorite star's when signed in.
     tableColspan() {
@@ -947,8 +954,9 @@ export default {
     },
     formatDateTime,
     formatAssists,
+    // 0 means no time was recorded (e.g. a DNF), same as null
     formatMs(ms) {
-      return formatMsToTime(ms)
+      return ms ? formatMsToTime(ms) : '—'
     },
     lapCount(race) {
       if (race.lap_count != null) return race.lap_count

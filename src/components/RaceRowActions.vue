@@ -2,10 +2,10 @@
   <div :class="grid ? 'flex flex-wrap justify-end content-start w-[88px] [&>*]:w-11 shrink-0 -mr-3.5' : 'inline-flex items-center shrink-0'">
     <!-- Mobile grid: Edit/Delete shown directly instead of behind ⋯. -->
     <template v-if="grid && editable">
-      <button type="button" :class="btnClass" title="Edit" aria-label="Edit race" @click.stop="$emit('edit')">
+      <button type="button" :class="[btnClass, foreign && foreignClass]" :title="foreign ? 'Edit (not your race)' : 'Edit'" aria-label="Edit race" @click.stop="$emit('edit')">
         <span class="w-4 h-4 inline-block" v-html="editIcon"></span>
       </button>
-      <button type="button" :class="btnClass" title="Delete" aria-label="Delete race" @click.stop="$emit('delete')">
+      <button type="button" :class="[btnClass, foreign && foreignClass]" :title="foreign ? 'Delete (not your race)' : 'Delete'" aria-label="Delete race" @click.stop="$emit('delete')">
         <span class="w-4 h-4 inline-block" v-html="trashIcon"></span>
       </button>
     </template>
@@ -46,8 +46,8 @@
       v-if="!grid && editable"
       ref="triggerEl"
       type="button"
-      :class="[btnClass, open ? '!text-brand-accent dark:!text-brand-accent-dark' : '']"
-      title="More actions"
+      :class="[btnClass, open || foreign ? foreignClass : '']"
+      :title="foreign ? 'More actions (not your race)' : 'More actions'"
       aria-label="More actions"
       aria-haspopup="menu"
       :aria-expanded="open"
@@ -94,6 +94,8 @@ defineProps({
   grid: { type: Boolean, default: false },
   // false on someone else's race: no Edit/Delete (and so no ⋯ menu).
   editable: { type: Boolean, default: true },
+  // An admin's Edit/Delete on someone else's race: shown in red, as a warning.
+  foreign: { type: Boolean, default: false },
   // The race's own page, e.g. /race/<raceId>; no link when unset.
   to: { type: String, default: null },
   // The race's replay page, e.g. /replay/<raceId>; no link when unset.
@@ -102,6 +104,7 @@ defineProps({
 const emit = defineEmits(['toggle-expand', 'edit', 'delete'])
 
 const btnClass = 'min-h-[44px] min-w-[36px] flex items-center justify-center text-brand-muted dark:text-brand-muted-dark hover:text-brand-accent dark:hover:text-brand-accent-dark'
+const foreignClass = '!text-brand-accent dark:!text-brand-accent-dark'
 const itemClass = 'w-full min-h-[44px] px-3 flex items-center gap-3 text-left text-[14px] text-brand-text dark:text-brand-text-dark hover:bg-brand-surface dark:hover:bg-brand-surface-dark'
 const moreIcon = '<svg viewBox="0 0 20 20" fill="currentColor" width="100%" height="100%" aria-hidden="true"><circle cx="4" cy="10" r="1.7"/><circle cx="10" cy="10" r="1.7"/><circle cx="16" cy="10" r="1.7"/></svg>'
 

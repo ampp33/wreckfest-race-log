@@ -629,9 +629,10 @@ const SORT_VALUE_GETTERS = {
   assists: race => formatAssists(race.assists),
   place: race => race.place,
   laps: lapCountValue,
-  lap: race => race.lap_time_ms,
-  gap: race => (race.lap_time_ms != null && goalLapTimeMs.value != null) ? race.lap_time_ms - goalLapTimeMs.value : null,
-  total: race => race.total_time_ms
+  // 0 = no time recorded: null sorts it last
+  lap: race => race.lap_time_ms || null,
+  gap: race => (race.lap_time_ms && goalLapTimeMs.value != null) ? race.lap_time_ms - goalLapTimeMs.value : null,
+  total: race => race.total_time_ms || null
 }
 
 // Matches a race against every column filter except `exceptKey` — used to

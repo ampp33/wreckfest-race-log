@@ -887,6 +887,21 @@ create policy "feedback select admin"
     to authenticated
     using ((select wf1.is_admin(auth.uid())));
 
+-- Admins can edit and delete anyone's race (the race rows show it in red).
+-- Notes stay owner-only: races_private has no admin policy.
+drop policy if exists "races update admin" on wf1.races;
+create policy "races update admin"
+    on wf1.races for update
+    to authenticated
+    using ((select wf1.is_admin(auth.uid())))
+    with check ((select wf1.is_admin(auth.uid())));
+
+drop policy if exists "races delete admin" on wf1.races;
+create policy "races delete admin"
+    on wf1.races for delete
+    to authenticated
+    using ((select wf1.is_admin(auth.uid())));
+
 -- =====================================================================
 -- API keys: per-user tokens for the external companion tool.
 -- Raw keys are never stored — only a SHA-256 hex digest.

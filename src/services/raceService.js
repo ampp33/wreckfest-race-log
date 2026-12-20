@@ -200,7 +200,9 @@ export async function updateRace(id, patch) {
   const { data, error } = await query.single()
   if (error) throw error
   const race = flattenRace(data)
-  if (notes !== undefined) {
+  // An admin editing someone else's race: their notes are private (RLS refuses), leave them be.
+  const { data: { session } } = await supabase.auth.getSession()
+  if (notes !== undefined && race.user_id === session?.user.id) {
     await saveRaceNotes(id, race.user_id, notes)
     race.notes = notes || null
   }
