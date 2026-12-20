@@ -23,10 +23,14 @@ const r2 = new AwsClient({
   service: 's3',
   region: 'auto'
 });
-// PostgREST returns bytea as "\x" + hex
-const hexToBytes = (hex)=>Uint8Array.from(hex.slice(2).match(/../g) ?? [], (b)=>parseInt(b, 16));
+// PostgREST returns bytea as "\x" + hex. Decoded in place: a replay can be 10 MB, so no per-byte strings.
+const hexToBytes = (hex)=>{
+  const out = new Uint8Array((hex.length - 2) >> 1);
+  for(let i = 0; i < out.length; i++)out[i] = parseInt(hex.substr(2 + i * 2, 2), 16);
+  return out;
+};
 Deno.serve(async ()=>{
-  const { data: rows, error } = await db.from('replays').select('race_id, raw, attempts, races(datetime)').eq('status', 'pending').lt('attempts', 5).order('created_at').limit(20);
+  const { data: rows, error } = await db.from('replays').select('race_id, attempts, races(datetime)').eq('status', 'pending').lt('attempts', 5).order('created_at').limit(20);
   if (error) return new Response(error.message, {
     status: 500
   });
@@ -37,9 +41,13 @@ Deno.serve(async ()=>{
     const day = new Date(row.races.datetime).toISOString().slice(0, 10).replaceAll('-', '/');
     const key = `replays/${day}/${row.race_id}.json`;
     try {
+      // raw one row at a time (not in the list query above): replays run up to 10 MB each, 20 MB as hex
+      const { data: one, error: rawErr } = await db.from('replays').select('raw').eq('race_id', row.race_id).single();
+      if (rawErr) throw rawErr;
+      if (!one.raw) throw new Error('raw is empty');
       const res = await r2.fetch(`${env('R2_BUCKET_URL')}/${key}`, {
         method: 'PUT',
-        body: hexToBytes(row.raw),
+        body: hexToBytes(one.raw),
         headers: {
           'Content-Type': 'application/json',
           'Content-Encoding': 'gzip',
