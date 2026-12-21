@@ -509,7 +509,8 @@ export function roadFromRoute(trackRoute) {
 // A variation's land (its shape in tools/extract-track-terrain.py: a square grid of heights in decimeters) ->
 // { heightAt(x, z): the land's height in meters at a point in meters, read between the four grid points around it
 // (past the grid's edge, its edge's), surfaceAt(x, z): what the land is made of at the grid point nearest, one of
-// TERRAIN_SURFACES }. null when there's none, or it's a version this page can't read.
+// TERRAIN_SURFACES, surfaceShares(): each surface's share around each grid point, to round off the grid's square
+// steps (see below) }. null when there's none, or it's a version this page can't read.
 export const TERRAIN_SURFACES = ['land', 'asphalt', 'gravel', 'sand', 'grass', 'mud']   // by the file's digit
 export function terrainFromStored(stored) {
   if (stored?.version !== 1 || !Array.isArray(stored.heights)) return null
@@ -517,20 +518,55 @@ export function terrainFromStored(stored) {
   const cell = stored.cell / DECIMETERS_PER_METER
   const [originX, originZ] = stored.origin.map(dm => dm / DECIMETERS_PER_METER)
   const heights = stored.heights.map(dm => dm / DECIMETERS_PER_METER)
-  const pointAt = (column, row) => heights[row * columns + column]
   const surfaces = stored.surfaces ?? ''
+  const codeAt = (column, row) => Number(surfaces[row * columns + column] ?? 0)
+  // Each surface's share of the grid points within one cell of each point (a 3×3 average), made on first use: read
+  // between grid points and compared, the surface with the biggest share there has curved edges, not the grid's
+  // squares.
+  let shares = null
+  const shareGrids = () => {
+    if (shares) return shares
+    shares = new Map()
+    for (let row = 0; row < rows; row++) {
+      for (let column = 0; column < columns; column++) {
+        const code = codeAt(column, row)
+        if (!shares.has(code)) shares.set(code, new Float32Array(columns * rows))
+      }
+    }
+    for (const [code, share] of shares) {
+      for (let row = 0; row < rows; row++) {
+        for (let column = 0; column < columns; column++) {
+          let same = 0, counted = 0
+          for (let nearRow = Math.max(0, row - 1); nearRow <= Math.min(rows - 1, row + 1); nearRow++) {
+            for (let nearColumn = Math.max(0, column - 1); nearColumn <= Math.min(columns - 1, column + 1); nearColumn++) {
+              same += codeAt(nearColumn, nearRow) === code
+              counted++
+            }
+          }
+          share[row * columns + column] = same / counted
+        }
+      }
+    }
+    return shares
+  }
+  // where (x, z) falls among the grid points: the one before it on each axis, and how far on toward the next
+  const gridPlace = (x, z) => {
+    const gridX = clamp((x - originX) / cell, 0, columns - 1), gridZ = clamp((z - originZ) / cell, 0, rows - 1)
+    const column = Math.min(Math.floor(gridX), columns - 2), row = Math.min(Math.floor(gridZ), rows - 2)
+    return { column, row, acrossX: gridX - column, acrossZ: gridZ - row }
+  }
+  const between = (grid, { column, row, acrossX, acrossZ }) => {
+    const at = (c, r) => grid[r * columns + c]
+    const near = at(column, row) + (at(column + 1, row) - at(column, row)) * acrossX
+    const far = at(column, row + 1) + (at(column + 1, row + 1) - at(column, row + 1)) * acrossX
+    return near + (far - near) * acrossZ
+  }
   return {
-    surfaceAt(x, z) {
-      const column = clamp(Math.round((x - originX) / cell), 0, columns - 1), row = clamp(Math.round((z - originZ) / cell), 0, rows - 1)
-      return TERRAIN_SURFACES[Number(surfaces[row * columns + column] ?? 0)] ?? 'land'
-    },
+    // the grid and each surface's shares (by TERRAIN_SURFACES index): { columns, rows, cell, originX, originZ,
+    // shares: Map(index -> Float32Array, row by row) }, for drawing the surfaces' edges as curves
+    surfaceShares: () => ({ columns, rows, cell, originX, originZ, shares: shareGrids() }),
     heightAt(x, z) {
-      const gridX = clamp((x - originX) / cell, 0, columns - 1), gridZ = clamp((z - originZ) / cell, 0, rows - 1)
-      const column = Math.min(Math.floor(gridX), columns - 2), row = Math.min(Math.floor(gridZ), rows - 2)
-      const acrossX = gridX - column, acrossZ = gridZ - row
-      const near = pointAt(column, row) + (pointAt(column + 1, row) - pointAt(column, row)) * acrossX
-      const far = pointAt(column, row + 1) + (pointAt(column + 1, row + 1) - pointAt(column, row + 1)) * acrossX
-      return near + (far - near) * acrossZ
+      return between(heights, gridPlace(x, z))
     },
   }
 }

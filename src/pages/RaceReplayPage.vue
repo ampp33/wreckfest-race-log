@@ -1086,6 +1086,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   playing.value = false
   stopDrawing?.()
+  map?.dispose()
   barsResized.disconnect()
   clearTimeout(tapFxTimer)
   compactQuery.removeEventListener('change', onCompactChange)

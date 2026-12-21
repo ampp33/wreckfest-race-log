@@ -8,11 +8,12 @@
 //            of them changed
 //   render   draws it through deck's viewport (its viewMatrix and projectionMatrix); focus, compare: slots, their
 //            cars in the page's --s1 and --s2; hidden: slots whose cars are hidden; cars: false hides them all
-// Throws when the browser can't make a WebGL context.
+// The start/finish mat is drawn here too, on the road's surface, so the cars pass over it. Throws when the browser
+// can't make a WebGL context.
 import * as THREE from 'three'
 import { buildLab, carState } from './replayLab/labData.js'
 import { makeWorld, readPalette } from './replayLab/labStage.js'
-import { carTones } from './replayLab/labKit.js'
+import { carTones, finishLine } from './replayLab/labKit.js'
 import { buildLand, landCars } from './replayLab/looks/land.js'
 
 const ALL_ANGLES = { pitch: true, roll: true, yaw: true }   // cars drawn with every recorded angle the replay has
@@ -59,6 +60,7 @@ export function createReplayLand(canvas) {
     const palette = readPalette(canvas, dark)
     const ctx = { scene, camera, renderer, lab, world: makeWorld(lab, elevation), palette, metersPerPixel, labelCache: new Map(), flies: true, angles: ALL_ANGLES }
     const roadColor = buildLand(ctx)
+    finishLine(ctx)   // the checkered mat on the road's own surface, under the cars
     // the focus and compare racers' cars in their line colors, everyone else's as the land look has them
     const roles = { focus: null, compare: null }
     const focusColor = new THREE.Color(style.getPropertyValue('--s1').trim()), compareColor = new THREE.Color(style.getPropertyValue('--s2').trim())
@@ -106,6 +108,6 @@ export function createReplayLand(canvas) {
     show,
     render,
     hide() { clear(); renderer.clear() },
-    dispose() { clear(); renderer.dispose() },
+    dispose() { clear(); renderer.dispose(); renderer.forceContextLoss() },
   }
 }

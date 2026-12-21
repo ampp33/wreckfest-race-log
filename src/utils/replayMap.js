@@ -5,7 +5,7 @@
 // land around it (replayLand.js, three.js, through the same camera): the land, the road and, in the cars scene, the
 // cars themselves in place of the dots and lines.
 //
-// createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onLineJump }):
+// createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onLineJump }) -> { draw, zoomBy, setMode, reset, dispose }:
 //   view()  -> what to draw, read fresh on every draw: { race, t, focus, compare, spotlight (a slot to magnify), traceMode, inactivePaths, allLaps, highlightAll, scaleMax,
 //              hiddenLines, hiddenDots, labeled, hover, chartMarks: [{ ri, tt, color }], elevation, fmtSpeed (km/h -> text),
 //              slipApprox (racer -> whether its slip is only an estimate), area: { cx, cy, w, h },
@@ -685,7 +685,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
   const FINISH_MIN_PX = 40, FINISH_SQUARE = 1.2   // square: meters
   function drawFinish() {
     finishBadges = []
-    if (!finish) return
+    if (!finish || landShown) return   // on the land the mat is the land's (replayLand: on the road, under the cars), with no badges
     const { c, dx, dz } = finish, ax = -dz, az = dx   // across the road
     const y = c.y + 0.3                              // a hair above the surface
     const at = (u, w) => toScreen(c.x + ax * u + dx * w, y, c.z + az * u + dz * w)   // u across, w along, meters
@@ -838,6 +838,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
   }
 
   function drawOverlay() {
+    if (failed) return   // the map can't draw, or was disposed
     const dpr = devicePixelRatio || 1, W = canvas.clientWidth, H = canvas.clientHeight
     if (over.width !== Math.round(W * dpr) || over.height !== Math.round(H * dpr)) {
       over.width = Math.round(W * dpr)
@@ -900,5 +901,11 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
       draw()
     },
     reset() { if (lastV?.race) setView(homeView(lastV)) },
+    // let go of the GPU: a browser allows only a few WebGL contexts at once, and each map holds two
+    dispose() {
+      failed = true   // no more drawing
+      land?.dispose()
+      deck.finalize()
+    },
   }
 }

@@ -4,6 +4,7 @@
 // map; the game's land is also toned by what it's made of (asphalt, gravel, sand, ...). The eye goes to the lie of the
 // land; the road is inlaid in it.
 import * as THREE from 'three'
+import { TERRAIN_SURFACES } from '../../raceReplay.js'
 import { roadGeometry, skirtGeometry, finishLine, paintMaterial, badges, boxCarGeometry, carMeshes, carTones, eventRings, resetArcs, together } from '../labKit.js'
 
 const GRID_CELLS = 48                // terrain cells per side: big enough that each facet shows
@@ -38,6 +39,104 @@ const HASH_X = 127.1, HASH_Z = 311.7, HASH_SCALE = 43758.5453
 function scatter(column, row) {
   const wave = Math.sin(column * HASH_X + row * HASH_Z) * HASH_SCALE
   return wave - Math.floor(wave)
+}
+
+// A Lambert material that colors what it draws by the game's surfaces, worked out for each pixel on screen: the
+// surfaces' shares around the land's grid points (terrain.surfaceShares) go to the GPU as two small textures, read
+// between grid points there on a smooth (cubic B-spline) curve through the 16 around, and the surface with the
+// biggest share colors the pixel. Its edges are the curves where
+// two surfaces' shares are equal, sharp at any zoom, softened across one screen pixel. The rest of the material
+// (vertex shades, flat shading) works as usual on top.
+const MAX_SURFACES = 8   // two textures' four channels each
+function surfaceMaterial(terrain, world, options) {
+  const { columns, rows, cell, originX, originZ, shares } = terrain.surfaceShares()
+  const codes = [...shares.keys()].slice(0, MAX_SURFACES)
+  const packs = [0, 1].map(pack => {
+    const texels = new Uint8Array(columns * rows * 4)
+    for (let channel = 0; channel < 4; channel++) {
+      const share = shares.get(codes[pack * 4 + channel])
+      if (!share) continue
+      for (let point = 0; point < columns * rows; point++) texels[point * 4 + channel] = Math.round(share[point] * 255)
+    }
+    const texture = new THREE.DataTexture(texels, columns, rows)
+    texture.magFilter = texture.minFilter = THREE.LinearFilter   // read between grid points
+    texture.needsUpdate = true
+    return texture
+  })
+  const colors = Array.from({ length: MAX_SURFACES }, (_, k) => new THREE.Color(SURFACE_COLORS[TERRAIN_SURFACES[codes[k]]] ?? SURFACE_COLORS.land))
+  // a scene point (x, z) -> its place on the textures (0..1, grid points at texel centers): the game's x and z
+  // (world.ground: x + its center x, its center z - z) less the grid's origin, in cells, plus half a texel
+  const origin = world.ground(0, 0)
+  const place = new THREE.Vector4(
+    1 / (cell * columns), ((origin.x - originX) / cell + 0.5) / columns,
+    -1 / (cell * rows), ((origin.z - originZ) / cell + 0.5) / rows,
+  )
+  const material = new THREE.MeshLambertMaterial(options)
+  material.onBeforeCompile = shader => {
+    Object.assign(shader.uniforms, {
+      surfaceShares: { value: packs[0] }, moreSurfaceShares: { value: packs[1] }, surfaceColors: { value: colors },
+      surfacePlace: { value: place }, surfaceGridSize: { value: new THREE.Vector2(columns, rows) },
+    })
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform vec4 surfacePlace;\nvarying vec2 vSurfacePlace;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurfacePlace = vec2(transformed.x * surfacePlace.x + surfacePlace.y, transformed.z * surfacePlace.z + surfacePlace.w);')
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+uniform sampler2D surfaceShares, moreSurfaceShares;
+uniform vec3 surfaceColors[${MAX_SURFACES}];
+uniform vec2 surfaceGridSize;
+varying vec2 vSurfacePlace;
+// the cubic B-spline's weights for the four grid points around, the point being fraction of the way past the second
+vec4 splineWeights(float fraction) {
+  vec4 distances = vec4(1.0, 2.0, 3.0, 4.0) - fraction;
+  vec4 cubes = distances * distances * distances;
+  float first = cubes.x, second = cubes.y - 4.0 * cubes.x, third = cubes.z - 4.0 * cubes.y + 6.0 * cubes.x;
+  return vec4(first, second, third, 6.0 - first - second - third) / 6.0;
+}
+// A texture read on the B-spline through the 4x4 texels around: four of the GPU's own in-between reads, each placed
+// between a pair of texels so its blend is that pair's weights (the usual trick, GPU Gems 2 ch. 20).
+vec4 smoothRead(sampler2D grid, vec2 place) {
+  vec2 texel = place * surfaceGridSize - 0.5;
+  vec2 fraction = fract(texel);
+  texel -= fraction;
+  vec4 acrossX = splineWeights(fraction.x), acrossZ = splineWeights(fraction.y);
+  vec4 pairWeights = vec4(acrossX.xz + acrossX.yw, acrossZ.xz + acrossZ.yw);
+  vec4 reads = (texel.xxyy + vec2(-0.5, 1.5).xyxy + vec4(acrossX.yw, acrossZ.yw) / pairWeights) / surfaceGridSize.xxyy;
+  float towardFirstX = pairWeights.x / (pairWeights.x + pairWeights.y), towardFirstZ = pairWeights.z / (pairWeights.z + pairWeights.w);
+  return mix(mix(texture2D(grid, reads.yw), texture2D(grid, reads.xw), towardFirstX),
+             mix(texture2D(grid, reads.yz), texture2D(grid, reads.xz), towardFirstX), towardFirstZ);
+}
+vec3 surfaceColor() {
+  vec4 first = smoothRead(surfaceShares, vSurfacePlace), more = smoothRead(moreSurfaceShares, vSurfacePlace);
+  float share[${MAX_SURFACES}] = float[](first.r, first.g, first.b, first.a, more.r, more.g, more.b, more.a);
+  float best = -1.0, next = -1.0;
+  int bestSurface = 0, nextSurface = 0;
+  for (int k = 0; k < ${MAX_SURFACES}; k++) {
+    if (share[k] > best) { next = best; nextSurface = bestSurface; best = share[k]; bestSurface = k; }
+    else if (share[k] > next) { next = share[k]; nextSurface = k; }
+  }
+  // the lead over the runner-up is 0 on their edge: blend the two across the one pixel where it is
+  float lead = best - next;
+  float clear = clamp(lead / max(fwidth(lead), 1e-5), 0.0, 1.0);
+  return mix(mix(surfaceColors[bestSurface], surfaceColors[nextSurface], 0.5), surfaceColors[bestSurface], clear);
+}`)
+      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= surfaceColor();')
+  }
+  return material
+}
+
+// An indexed geometry as one with each triangle on its own corners, all three in the color colorAt(x, y, z) gives
+// for its middle: one flat shade per facet, where shared corners would blend it across each.
+function paintFacets(geometry, colorAt) {
+  const facets = geometry.toNonIndexed()
+  const corners = facets.getAttribute('position'), colors = new Float32Array(corners.count * 3)
+  for (let first = 0; first < corners.count; first += 3) {
+    const middle = axis => (corners.getComponent(first, axis) + corners.getComponent(first + 1, axis) + corners.getComponent(first + 2, axis)) / 3
+    const [red, green, blue] = colorAt(middle(0), middle(1), middle(2)).toArray()
+    for (let corner = first; corner < first + 3; corner++) colors.set([red, green, blue], corner * 3)
+  }
+  facets.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+  return facets
 }
 
 // Without the game's land: (x, z) -> a guessed height, scene coordinates: the road's heights averaged, nearer ones
@@ -107,7 +206,7 @@ export function buildLand(ctx) {
   const heightAt = lab.terrain ? gameLand : guessedLand(lab, world)
   const drop = lab.terrain ? 0 : TERRAIN_DROP_METERS * world.relief   // the game's land is where the road is: no drop
   const pointsPerSide = cells + 1
-  const positions = [], surfaces = []
+  const positions = []
   for (let row = 0; row < pointsPerSide; row++) {
     for (let column = 0; column < pointsPerSide; column++) {
       const gridX = -reach + (column + (scatter(column, row) - 0.5) * JITTER) * cell
@@ -116,20 +215,18 @@ export function buildLand(ctx) {
       const pullIn = Math.min(1, reach / Math.hypot(gridX, gridZ))
       const x = gridX * pullIn, z = gridZ * pullIn
       positions.push(x, heightAt(x, z) - drop, z)
-      const ground = world.ground(x, z)
-      surfaces.push(lab.terrain ? lab.terrain.surfaceAt(ground.x, ground.z) : 'land')
     }
   }
-  // each point's color: with the game's land, its surface's, darker the lower it lies; else a gray from the
-  // island's lowest point to its highest
   const heights = positions.filter((_, k) => k % 3 === 1)
   const lowest = Math.min(...heights), span = Math.max(...heights) - lowest || 1
-  const black = new THREE.Color('#000000')
-  const tones = heights.flatMap((height, k) => {
-    const rise = (height - lowest) / span
-    if (!lab.terrain) return palette.shade(LOW_SHADE + (HIGH_SHADE - LOW_SHADE) * rise).toArray()
-    return new THREE.Color(SURFACE_COLORS[surfaces[k]]).lerp(black, LOW_LAND_DARKER * (1 - rise)).toArray()
-  })
+  // each facet's shade: with the game's land, darker the lower it lies (over the surfaces' colors, painted on by
+  // surfaceMaterial); else a gray from the island's lowest point to its highest
+  const black = new THREE.Color('#000000'), white = new THREE.Color('#FFFFFF')
+  const landShade = (x, y) => {
+    const rise = (y - lowest) / span
+    if (!lab.terrain) return palette.shade(LOW_SHADE + (HIGH_SHADE - LOW_SHADE) * rise)
+    return white.clone().lerp(black, LOW_LAND_DARKER * (1 - rise))
+  }
   const indices = []
   for (let row = 0; row < cells; row++) {
     for (let column = 0; column < cells; column++) {
@@ -137,28 +234,20 @@ export function buildLand(ctx) {
       indices.push(corner, below, corner + 1, corner + 1, below, below + 1)
     }
   }
-  const landGeometry = new THREE.BufferGeometry()
-  landGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
-  landGeometry.setAttribute('color', new THREE.Float32BufferAttribute(tones, 3))
-  landGeometry.setIndex(indices)
+  const gridGeometry = new THREE.BufferGeometry()
+  gridGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  gridGeometry.setIndex(indices)
+  const landGeometry = paintFacets(gridGeometry, landShade)
   landGeometry.computeVertexNormals()
-  scene.add(new THREE.Mesh(landGeometry, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide })))
+  const landLook = { vertexColors: true, flatShading: true, side: THREE.DoubleSide }
+  scene.add(new THREE.Mesh(landGeometry, lab.terrain ? surfaceMaterial(lab.terrain, world, landLook) : new THREE.MeshLambertMaterial(landLook)))
 
   const roadColor = palette.color('road')
-  // faceted like the land, so each jump's face and back catch the sun differently; with the game's land, each point
-  // painted by what the road is made of there
-  const road = roadGeometry(ctx)
-  if (lab.terrain) {
-    const corners = road.getAttribute('position')
-    const paints = Array.from({ length: corners.count }, (_, k) => {
-      const ground = world.ground(corners.getX(k), corners.getZ(k))
-      return new THREE.Color(SURFACE_COLORS[lab.terrain.surfaceAt(ground.x, ground.z)]).lerp(black, ROAD_DARKER).toArray()
-    })
-    road.setAttribute('color', new THREE.Float32BufferAttribute(paints.flat(), 3))
-  }
-  scene.add(new THREE.Mesh(road, new THREE.MeshLambertMaterial(lab.terrain
-    ? { vertexColors: true, flatShading: true, side: THREE.DoubleSide, ...ROAD_ON_TOP }
-    : { color: roadColor, flatShading: true, side: THREE.DoubleSide })))
+  // faceted like the land, so each jump's face and back catch the sun differently; with the game's land, painted by
+  // what the road is made of there (worked out as the land's is)
+  scene.add(new THREE.Mesh(roadGeometry(ctx), lab.terrain
+    ? surfaceMaterial(lab.terrain, world, { color: white.clone().lerp(black, ROAD_DARKER), flatShading: true, side: THREE.DoubleSide, ...ROAD_ON_TOP })
+    : new THREE.MeshLambertMaterial({ color: roadColor, flatShading: true, side: THREE.DoubleSide })))
   // walls down the road's edges into a guessed land, which may lie a little off; the game's land needs none
   if (!lab.terrain) scene.add(new THREE.Mesh(skirtGeometry(ctx, { depth: ROAD_WALL_METERS * world.relief }), new THREE.MeshLambertMaterial({ color: palette.mix('road', 'bg', 0.3), side: THREE.DoubleSide })))
   // thin painted lines along both edges, flat on the road's surface: with no walls or step, they outline a road
