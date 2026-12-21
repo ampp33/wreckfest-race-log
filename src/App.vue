@@ -69,6 +69,13 @@ export default {
       return !this.isLoginRoute && !this.isReplayRoute
     }
   },
+  watch: {
+    // The router guard covers navigation; this covers the profile loading
+    // after the page is already showing (fresh sign-in, OAuth return).
+    'auth.needsDisplayName'(needs) {
+      if (needs && !['profile', 'reset-password'].includes(this.$route.name)) this.$router.replace({ name: 'profile' })
+    }
+  },
   mounted() {
     applyDarkModeClass()
     document.addEventListener('keydown', this.onGlobalKeydown)

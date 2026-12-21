@@ -43,7 +43,7 @@
             <img :src="mapImage" :alt="`${race.variation.name} layout`" class="w-[110px] h-[50px] object-contain shrink-0" />
             <div class="min-w-0">
               <div class="font-heading text-[clamp(32px,4.4vw,48px)] leading-[0.85]">{{ race.variation.track.name }}</div>
-              <div class="text-sm tracking-[0.08em] uppercase">{{ race.variation.name }}</div>
+              <div class="text-sm tracking-[0.08em] uppercase">{{ race.variation.name }}<template v-if="race.lap_count"> · {{ race.lap_count }} laps</template></div>
             </div>
           </router-link>
 
@@ -69,15 +69,15 @@
           :style="{ '--cols': rosterCols }"
           :class="[
             isMe(r) ?'bg-[#F7E3E1] dark:bg-[#2A1514]' : '',
-            r.dnf || r.quit ? 'text-brand-muted dark:text-brand-muted-dark' : 'text-brand-text dark:text-brand-text-dark'
+            r.dnf ? 'text-brand-muted dark:text-brand-muted-dark' : 'text-brand-text dark:text-brand-text-dark'
           ]"
         >
           <!-- Phone: a three-line card (name | gap, car | best, then the setup),
                placed explicitly; sm+ resets every cell to one row in DOM order. -->
           <span
             class="col-start-1 row-start-1 row-span-2 self-start sm:col-auto sm:row-auto sm:self-center font-heading leading-none whitespace-nowrap"
-            :class="[isMe(r) ? 'text-brand-accent dark:text-brand-accent-dark' : '', r.dnf || r.quit ? 'text-xl' : 'text-[30px] sm:text-[34px]']"
-          >{{ r.dnf ? 'DNF' : r.quit ? 'QUIT' : (r.position ?? '—') }}</span>
+            :class="[isMe(r) ? 'text-brand-accent dark:text-brand-accent-dark' : '', r.dnf ? 'text-xl' : 'text-[30px] sm:text-[34px]']"
+          >{{ r.dnf ? 'DNF' : (r.position ?? '—') }}</span>
           <span class="col-start-2 row-start-1 sm:col-auto sm:row-auto min-w-0">
             <span class="block font-bold truncate">{{ r.name || '—' }}</span>
             <span class="block text-[13px] text-brand-muted dark:text-brand-muted-dark">{{ lapsText(r) }}</span>
@@ -167,6 +167,7 @@ import { piInfo, classLetterColor } from '../utils/piInfo.js'
 import { trackImageUrl, variationImageUrl } from '../utils/imageUrl.js'
 import { pushToast } from '../stores/toastStore.js'
 import { formatAssists } from '../utils/assistsFormat.js'
+import { rosterOrder } from '../utils/rosterOrder.js'
 
 // Podium step heights and colors on the dark card, by position.
 const PODIUM_STEP = {
@@ -205,11 +206,7 @@ const variationPath = computed(() => `/${userId.value}/track/${race.value.variat
 const dateLabel = computed(() => new Date(race.value.datetime).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }))
 const hasLapTimes = computed(() => Array.isArray(race.value?.lap_times_ms) && race.value.lap_times_ms.some(ms => ms != null))
 
-// Finishers by position, then anyone without one (DNFs) at the end.
-const roster = computed(() => {
-  const rows = Array.isArray(race.value?.results_roster) ? [...race.value.results_roster] : []
-  return rows.sort((a, b) => (a.position ?? Infinity) - (b.position ?? Infinity))
-})
+const roster = computed(() => rosterOrder(race.value?.results_roster, race.value?.lap_count))
 const hasTuning = computed(() => roster.value.some(r => r.tuning))
 const hasAssists = computed(() => roster.value.some(assistsOf))
 const hasParts = computed(() => roster.value.some(r => r.parts))
@@ -220,7 +217,7 @@ const rosterCols = computed(() => [
   hasTuning.value && '136px', hasAssists.value && '176px', hasParts.value && '136px',
   '80px', '80px'
 ].filter(Boolean).join(' '))
-const podium = computed(() => [2, 1, 3].map(p => roster.value.find(r => r.position === p && !r.dnf && !r.quit)).filter(Boolean))
+const podium = computed(() => [2, 1, 3].map(p => roster.value.find(r => r.position === p && !r.dnf)).filter(Boolean))
 const winnerMs = computed(() => roster.value.find(r => r.position === 1)?.total_time_ms)
 const fastestLapMs = computed(() => {
   const times = roster.value.map(r => r.best_lap_ms).filter(ms => ms > 0)
@@ -228,7 +225,7 @@ const fastestLapMs = computed(() => {
 })
 // The driver's own roster entry. races.place is text, roster positions are numbers.
 function isMe(r) {
-  return r.position != null && String(r.position) === String(race.value.place)
+  return r.game_position != null && String(r.game_position) === String(race.value.place)
 }
 function fmt(ms) {
   return ms ? formatMsToTime(ms) : '—'
@@ -252,12 +249,10 @@ function assistCodes(a) {
 }
 function lapsText(r) {
   if (r.laps_completed == null) return ''
-  if (r.dnf || r.quit) return `${r.dnf ? 'Did not finish' : 'Quit'} · ${r.laps_completed} laps`
-  return `${r.laps_completed} laps`
+  return `${r.laps_completed} laps${r.quit ? ' (quit)' : ''}`
 }
 function gapText(r) {
   if (r.dnf) return 'DNF'
-  if (r.quit) return 'QUIT'
   if (r.position === 1) return 'Winner'
   if (r.total_time_ms && winnerMs.value) return formatDelta(r.total_time_ms - winnerMs.value)
   return '—'

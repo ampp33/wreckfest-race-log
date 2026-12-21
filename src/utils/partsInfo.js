@@ -27,7 +27,12 @@ export const ARMOR_PARTS = [
   { key: 'window_bars', label: 'Window bars' }
 ]
 
-const TIER_LABELS = { stock: 'Stock', street: 'Street', sport: 'Sport', race: 'Race' }
+export const VISUAL_PARTS = [
+  { key: 'front_wheels', label: 'Front Wheels' },
+  { key: 'rear_wheels', label: 'Rear Wheels' }
+]
+
+const TIER_LABELS ={ stock: 'Stock', street: 'Street', sport: 'Sport', race: 'Race' }
 
 // The plugin sends the game's raw preset names ("racing", not "race"), and
 // the engine can be a raw part name that fits no tier (e.g. "bigrig").
@@ -74,4 +79,23 @@ export function armorParts(parts) {
     const fill = weightKg > 0 ? weightKg / MAX_ARMOR_WEIGHT_KG : null
     return { key, label, name: a.name || (weightKg === 0 ? 'None' : '—'), weightKg, fill }
   })
+}
+
+// [{ key, label, name }] — name is '—' when unreported (races logged before
+// the plugin sent it) or unresolved (null).
+export function visualParts(parts) {
+  const visual = parts?.visual || {}
+  return VISUAL_PARTS.map(({ key, label }) => ({ key, label, name: visual[key] || '—' }))
+}
+
+// [{ label, value }] in the game's garage format ("250 hp @ 6000"); only the
+// stats the plugin reported, so [] for races logged before it sent them.
+export function carStats(parts) {
+  const s = parts?.stats || {}
+  const at = (v, rpm, unit) => (rpm != null ? `${v} ${unit} @ ${rpm}` : `${v} ${unit}`)
+  return [
+    s.power_hp != null && { label: 'Power', value: at(s.power_hp, s.power_rpm, 'hp') },
+    s.torque_nm != null && { label: 'Torque', value: at(s.torque_nm, s.torque_rpm, 'Nm') },
+    s.weight_kg != null && { label: 'Weight', value: `${s.weight_kg} kg` }
+  ].filter(Boolean)
 }

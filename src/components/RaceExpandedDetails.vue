@@ -21,7 +21,7 @@
 
   <template v-if="hasRoster">
     <div :class="['mt-3', headingClass]">Roster</div>
-    <RaceResultsRoster :roster="roster" class="mt-1" />
+    <RaceResultsRoster :roster="roster" :lap-count="lapCount" class="mt-1" />
   </template>
 </template>
 
@@ -45,6 +45,7 @@ export default {
     notesFallback: { type: String, default: '' },
     lapTimes: { type: Array, default: () => [] },
     roster: { type: Array, default: () => [] },
+    lapCount: { type: Number, default: null },
     // Raw server name, with Wreckfest ^N color codes still in it.
     serverName: { type: String, default: '' },
     // Bigger, accent-colored section labels instead of the plain muted ones.

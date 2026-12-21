@@ -11,6 +11,7 @@ const TrackDetailPage = () => import('../pages/TrackDetailPage.vue')
 const StatsPage = () => import('../pages/StatsPage.vue')
 const RacePage = () => import('../pages/RacePage.vue')
 const LoginPage = () => import('../pages/LoginPage.vue')
+const ResetPasswordPage = () => import('../pages/ResetPasswordPage.vue')
 const UsersPage = () => import('../pages/Users.vue')
 const RacesPage = () => import('../pages/RacesPage.vue')
 const ApiKeysPage = () => import('../pages/ApiKeysPage.vue')
@@ -53,6 +54,8 @@ function toOwnPage(to) {
 const routes = [
   { path: '/', name: 'home', component: HomePage, meta: { public: true } },
   { path: '/login', name: 'login', component: LoginPage, meta: { public: true } },
+  // Public: a cross-device reset link arrives signed out and signs in on the page.
+  { path: '/reset-password', name: 'reset-password', component: ResetPasswordPage, meta: { public: true } },
   { path: '/plugin', name: 'telemetry', component: PluginPage, meta: { public: true } },
   { path: '/help', name: 'help', component: HelpPage },
   { path: '/news', name: 'news', component: NewsPage },
@@ -114,6 +117,10 @@ router.beforeEach(async to => {
     clearAuthSession()
     signOut().catch(() => {})
     pushToast('Your account has been suspended.', 'error')
+  }
+
+  if (authStore.isAuthenticated && authStore.needsDisplayName && to.name !== 'profile' && to.name !== 'reset-password') {
+    return { name: 'profile' }
   }
 
   if (to.meta.public) {

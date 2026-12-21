@@ -18,7 +18,7 @@ what actually exists; this document is the plan.
 | Identity | **Display name** on `profiles`, auto-assigned `Driver-<hex>` at signup, user-editable. Never derived from email/OAuth. |
 | URLs | **Prefix namespaces**: `/community/...` and `/<userId>/...`. |
 | Section name | **Community** (first drafted as "Global", which didn't feel right). Nav label, URL prefix, route names and code all use it. |
-| Landing (signed in) | `/community/leaderboard`. |
+| Landing (signed in) | `/community`. |
 | "Class" | PI class (A/B/C/D), not `vehicles.class`. |
 | Leaderboards | Users see their own races on boards even if opted out (RLS always shows you your own rows). Accepted. |
 
@@ -95,7 +95,7 @@ owner-only `races` table. Splitting the table instead means:
 opt-out — decides whose races count):
 
 - `get_most_races_leaderboard(limit)` — race count per driver, most first.
-  Backs the "Most races" bar table on `/community/leaderboard`.
+  Backs the "Most races" bar table on `/community`.
 - `get_fastest_laps(pi_class, vehicle_id)` — the fastest lap on each variation
   (`distinct on (track_variation_id)`, earlier race wins a tie), optionally
   within one PI class and/or one vehicle, ordered by track then variation
@@ -135,7 +135,7 @@ holds `{ display_name, is_public }`.
 
 | Group | Route | Access | Page |
 | --- | --- | --- | --- |
-| Community | `/community/leaderboard` | public | Most races (top 25) and fastest lap per variation, by class (signed-in landing) |
+| Community | `/community` | public | Most races (top 25) and fastest lap per variation, by class (signed-in landing) |
 | | `/community/tracks` | public | `TrackListPage`, cards link to community track pages |
 | | `/community/track/:t/:v` | public | `TrackDetailPage`, all drivers, Driver column |
 | | `/community/races` | public | `RacesPage`, all drivers, 500 at a time + "load older" |
@@ -177,7 +177,7 @@ driver pages, with the same scope icon (its menu has no "You" row) and a Sign
 in button. `/login` has no header; `/plugin` keeps `PublicHeader`, which gains
 a "Browse Races" link to `/community/races`. Quick Add, track search and the floating add button
 stay signed-in only. After sign-in, the logo, the `/` redirect and the
-default login redirect go to `/community/leaderboard`.
+default login redirect go to `/community`.
 
 ## Rollout
 
@@ -201,7 +201,7 @@ default login redirect go to `/community/leaderboard`.
    [Nav and shell](#nav-and-shell): `ScopeIcon`, `ScopeMenu` with recent
    drivers and Find a driver, `ScopeKicker` above each page title.
 5. **Leaderboard** — *done.* `get_most_races_leaderboard()` and
-   `get_fastest_laps()` back `/community/leaderboard` (where sign-in, `/` and
+   `get_fastest_laps()` back `/community` (where sign-in, `/` and
    the logo land when signed in): Most races (top 25) and Fastest laps with the
    D/C/B/A class slider (starting on C) and a vehicle dropdown. `/community/stats` is still a "coming soon"
    placeholder. Next, if wanted: `get_community_stats()` for that page, and

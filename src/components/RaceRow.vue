@@ -78,7 +78,8 @@
         :show-expand="!!(race.notes || race.server_name || hasLapTimes || hasRoster)"
         :expanded="expanded"
         @toggle-expand="toggleExpanded"
-        :editable="!readOnly"
+        :editable="!readOnly || isAdmin"
+        :foreign="readOnly"
         @edit="editing = true"
         @delete="onDelete"
       >
@@ -94,6 +95,7 @@
         divider
         :lap-times="lapTimes"
         :roster="roster"
+        :lap-count="race.lap_count"
         :server-name="race.server_name || ''"
       />
     </div>
@@ -163,7 +165,8 @@
         :show-expand="!!(race.notes || race.server_name || hasLapTimes || hasRoster)"
         :expanded="expanded"
         @toggle-expand="toggleExpanded"
-        :editable="!readOnly"
+        :editable="!readOnly || isAdmin"
+        :foreign="readOnly"
         @edit="editing = true"
         @delete="onDelete"
       />
@@ -193,6 +196,7 @@
         divider
         :lap-times="lapTimes"
         :roster="roster"
+        :lap-count="race.lap_count"
         :server-name="race.server_name || ''"
       />
     </td>
@@ -222,6 +226,7 @@ import { formatAssists } from '../utils/assistsFormat.js'
 import apiIcon from '../assets/icons/api.svg?raw'
 import { getRaceDetails } from '../services/raceService.js'
 import { pushToast } from '../stores/toastStore.js'
+import { authStore } from '../stores/authStore.js'
 
 function toLocalIsoMinute(isoString) {
   const d = new Date(isoString)
@@ -242,7 +247,8 @@ export default {
     // TrackDetailPage's column-visibility picker — used by both the table
     // and card layouts. 'actions' isn't included since it's always shown.
     visibleColumns: { type: Array, required: true },
-    // Someone else's race: no edit/delete, and no notes (they're private).
+    // Someone else's race: no notes (they're private), and no edit/delete
+    // unless you're an admin (then shown in red).
     readOnly: { type: Boolean, default: false },
     // Community track page: where a driver's name links, under their prefix —
     // e.g. '/track/<t>/<v>' to open that driver's page for this variation.
@@ -265,6 +271,10 @@ export default {
     }
   },
   computed: {
+    // Admins can edit/delete anyone's race (RLS allows it too).
+    isAdmin() {
+      return authStore.isAdmin
+    },
     driverPath() {
       return `/${this.race.user_id}${this.driverPathSuffix}`
     },
@@ -320,17 +330,18 @@ export default {
         && this.personalBestMs != null
         && this.race.lap_time_ms === this.personalBestMs
     },
+    // 0 means no time was recorded (e.g. a DNF), same as null
     formatLap() {
-      if (this.race.lap_time_ms == null) return '—'
+      if (!this.race.lap_time_ms) return '—'
       return this.isPersonalBest ? `★ ${formatMsToTime(this.race.lap_time_ms)}` : formatMsToTime(this.race.lap_time_ms)
     },
     formatTotal() {
-      return this.race.total_time_ms != null
+      return this.race.total_time_ms
         ? formatMsToTime(this.race.total_time_ms)
         : '—'
     },
     deltaLabel() {
-      if (this.race.lap_time_ms == null || this.goalLapTimeMs == null) return ''
+      if (!this.race.lap_time_ms || this.goalLapTimeMs == null) return ''
       return formatDelta(this.race.lap_time_ms - this.goalLapTimeMs)
     },
     deltaColor() {

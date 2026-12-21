@@ -840,6 +840,28 @@ begin
 end;
 $$;
 
+-- Renames a target user — admin only (users rename themselves through the
+-- "profiles update own" policy instead). The profiles constraints still
+-- apply, so a bad or taken name fails with the same 23514/23505 codes the
+-- profile settings page turns into messages.
+create or replace function wf1.set_user_display_name(target_user_id uuid, new_display_name text)
+returns void
+language plpgsql
+security definer set search_path = wf1
+as $$
+begin
+    if not wf1.is_admin(auth.uid()) then
+        raise exception 'Unauthorized: admin access required';
+    end if;
+
+    update wf1.profiles set display_name = new_display_name
+    where user_id = target_user_id;
+    if not found then
+        raise exception 'No profile for user %', target_user_id;
+    end if;
+end;
+$$;
+
 -- =====================================================================
 -- Feedback: user-submitted feedback, bugs, and suggestions.
 -- Defined after is_admin so the admin select policy can reference it.
@@ -866,6 +888,21 @@ create policy "feedback insert own"
 drop policy if exists "feedback select admin" on wf1.feedback;
 create policy "feedback select admin"
     on wf1.feedback for select
+    to authenticated
+    using ((select wf1.is_admin(auth.uid())));
+
+-- Admins can edit and delete anyone's race (the race rows show it in red).
+-- Notes stay owner-only: races_private has no admin policy.
+drop policy if exists "races update admin" on wf1.races;
+create policy "races update admin"
+    on wf1.races for update
+    to authenticated
+    using ((select wf1.is_admin(auth.uid())))
+    with check ((select wf1.is_admin(auth.uid())));
+
+drop policy if exists "races delete admin" on wf1.races;
+create policy "races delete admin"
+    on wf1.races for delete
     to authenticated
     using ((select wf1.is_admin(auth.uid())));
 

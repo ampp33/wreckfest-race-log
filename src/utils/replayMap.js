@@ -7,7 +7,8 @@
 //
 // createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onLineJump }):
 //   view()  -> what to draw, read fresh on every draw: { race, t, focus, compare, spotlight (a slot to magnify), traceMode, inactivePaths, allLaps, highlightAll, scaleMax,
-//              hiddenLines, hiddenDots, labeled, hover, chartMarks: [{ ri, tt, color }], elevation, fmtSpeed (km/h -> text), area: { cx, cy, w, h },
+//              hiddenLines, hiddenDots, labeled, hover, chartMarks: [{ ri, tt, color }], elevation, fmtSpeed (km/h -> text),
+//              slipApprox (racer -> whether its slip is only an estimate), area: { cx, cy, w, h },
 //              scene: 'cars' (3D cars on the land, no lines or dots) or 'path' (the lines and dots on it), dark }.
 //              Because draw() reads it, wrapping draw() in a Vue watchEffect redraws whenever any of it changes.
 //   onHover(hit, x, y) -> called with { ri, tt } (racer index, exact time) under the mouse, or null: a moment on a
@@ -21,7 +22,7 @@
 // Colors come from the canvas's CSS custom properties (--s1, --ramp-lo, ...), so the page's tokens rule.
 import { Deck, OrbitView, OrbitViewport } from '@deck.gl/core'
 import { PathLayer, ScatterplotLayer, SolidPolygonLayer, TextLayer } from '@deck.gl/layers'
-import { SUB, at, hasPos, maxSlip, gearTxt, clamp, median, lapCrossings } from './raceReplay.js'
+import { SUB, at, hasPos, maxSlip, fmtDrift, traceValue, gearTxt, clamp, median, lapCrossings } from './raceReplay.js'
 import { createReplayLand } from './replayLand.js'
 import flagSvg from '../assets/icons/flag.svg?raw'
 
@@ -140,7 +141,17 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
   over.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none'
   canvas.after(over)
   const ctx = over.getContext('2d')
-  const token = name => getComputedStyle(canvas).getPropertyValue(name).trim()
+  // The page's color tokens, read once per theme: getComputedStyle every frame forces a style recalc right after Vue
+  // has updated the page. The site's theme is a class on <html> (prefsStore), so a change of its classes clears them.
+  const tokens = new Map()
+  let tokensFor = null
+  const token = name => {
+    const theme = document.documentElement.className
+    if (theme !== tokensFor) { tokens.clear(); tokensFor = theme }
+    let value = tokens.get(name)
+    if (value === undefined) tokens.set(name, value = getComputedStyle(canvas).getPropertyValue(name).trim())
+    return value
+  }
   // the land under the map, on its own canvas behind deck's; without it (no WebGL for a second context) the map is
   // drawn as it was before the land, its own road and all
   const under = document.createElement('canvas')
@@ -153,6 +164,10 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
   const carsScene = v => landShown && v.scene === 'cars'
 
   let race = null, elevation = 1, finish = null, finishBadges = []   // badges: [[x, y]] on screen, for hover
+  let dots = []   // [{ ri, x, y, rad }] the cars' dots on screen as last drawn, topmost last, for hover
+  let hoveredSlot = null   // the car whose dot is under the mouse: it grows like the roster's spotlit one
+  let hoveredMark = null   // the reset marker under the mouse (markKey), grown the same way
+  const markKey = m => `${m.ri}:${m.tt}:${m.landing}`
   let mode = 'free', viewState = null, baseZoom = 0, lastV = null
   let grayKey = '', grayRuns = [], lapKey = '', lapRuns = [], borderRuns = [], resetMarks = []
   let roadFor = null, roadElevation = null, roadSafe = [], roadRace = [], roadEdges = [], roadSides = []   // rebuilt per race and elevation
@@ -239,6 +254,45 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     const T = lastV.race.T, samples = (run.start + bestSegment + bestAlong) / SUB, i = Math.floor(samples)
     return { ri: run.ri, tt: T[i] + (samples - i) * ((T[i + 1] ?? T[i]) - T[i]) }
   }
+  // a car's dot under the pointer is that racer now; it sits over the lines, so it wins over them
+  function dotOrLine(info) {
+    const dot = lastV && dots.findLast(d => Math.hypot(info.x - d.x, info.y - d.y) <= d.rad)
+    const slot = dot ? lastV.race.racers[dot.ri].slot : null
+    if (slot !== hoveredSlot) {
+      hoveredSlot = slot
+      drawOverlay()   // starts it growing (or shrinking back), paused or not
+    }
+    // a reset marker (over the lines, under the dots): that racer at the moment it marks
+    const mark = !dot && info.object?.landing !== undefined ? info.object : null
+    hoverMark(mark ? markKey(mark) : null)
+    return dot ? { ri: dot.ri, tt: lastV.t } : mark ? { ri: mark.ri, tt: mark.tt } : hitOf(info)
+  }
+  function hoverMark(key) {
+    if (key === hoveredMark) return
+    hoveredMark = key
+    drawOverlay()   // the hover ring isn't drawn over a marker
+    if (!markFrame) stepMarks()
+  }
+  // markers growing toward MARK_HOVER_SCALE or back to 1 over SPOTLIGHT_MS, like the car dots (stepDotScales), a frame at a time
+  const markGrowth = new Map()   // markKey -> the size it's drawn at now, 1 = normal (absent)
+  let markFrame = 0, lastMarkStep = 0
+  function stepMarks() {
+    const now = performance.now()
+    const elapsed = markFrame ? Math.min(now - lastMarkStep, MAX_FRAME_MS) : 0
+    lastMarkStep = now
+    const step = (elapsed / SPOTLIGHT_MS) * (MARK_HOVER_SCALE - 1)
+    if (hoveredMark && !markGrowth.has(hoveredMark)) markGrowth.set(hoveredMark, 1)
+    let moving = false
+    for (const [key, size] of markGrowth) {
+      const target = key === hoveredMark ? MARK_HOVER_SCALE : 1
+      const next = size < target ? Math.min(target, size + step) : Math.max(target, size - step)
+      if (next === 1 && key !== hoveredMark) markGrowth.delete(key)
+      else markGrowth.set(key, next)
+      if (next !== target) moving = true
+    }
+    if (lastV?.race) deck.setProps({ layers: layers(lastV) })
+    markFrame = moving ? requestAnimationFrame(stepMarks) : 0
+  }
 
   // In the cars scene: the car within CAR_PICK_PX of a screen point (the nearest), at the replay's time, or null.
   const CAR_PICK_PX = 22
@@ -254,13 +308,16 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     })
     return best
   }
-  const hitAt = info => (lastV && carsScene(lastV) ? carHit(info.x, info.y) : hitOf(info))
+  const hitAt = info => (lastV && carsScene(lastV) ? carHit(info.x, info.y) : dotOrLine(info))
 
   const deck = new Deck({
     canvas,
     views: new PaddedOrbitView({ orbitAxis: 'Y', fovy: 35 }),
     controller: { doubleClickZoom: false, inertia: false, keyboard: false },
     pickingRadius: 8,
+    // on touch screens, at most 1.5 device pixels per CSS pixel: a 3x phone screen would draw 4x the pixels for
+    // little visible gain, and its GPU can't keep up; mouse-driven screens draw at their full resolution
+    useDevicePixels: matchMedia('(hover: none) and (pointer: coarse)').matches ? Math.min(devicePixelRatio || 1, 1.5) : true,
     // fatal only when deck never got a GPU device (no WebGL); a later error (a layer's) is logged and drawing goes on
     onError: err => {
       console.error(err)
@@ -278,7 +335,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
       const onBadge = finishBadges.some(b => Math.hypot(info.x - b[0], info.y - b[1]) <= BADGE_R + 2)
       canvas.title = onBadge ? 'Start / finish line' : ''
       if (lastV && carsScene(lastV)) return   // the cars are hovered from the pointer (below)
-      const hit = onBadge ? null : hitOf(info)
+      const hit = onBadge ? null : dotOrLine(info)
       if (hit || view().hover) onHover(hit, info.x, info.y)
     },
     // touch taps: a single tap waits until it can't be the first half of a double-tap
@@ -313,6 +370,12 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
   canvas.addEventListener('dblclick', e => {
     const hit = hitOf(deck.pickObject({ x: e.offsetX, y: e.offsetY, radius: 8 }) ?? {})
     if (hit) onLineJump(hit)
+  })
+  canvas.addEventListener('pointerleave', () => {
+    hoverMark(null)
+    if (hoveredSlot == null) return
+    hoveredSlot = null
+    drawOverlay()
   })
   // right-drag pans (deck.gl's controller); no context menu, or it opens and takes the drag
   canvas.addEventListener('contextmenu', e => e.preventDefault())
@@ -459,6 +522,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
   // reset markers: the ring's radius and its R's size (pixels), and the least of that they're drawn at on screen
   const MARK_RADIUS = 10, MARK_TEXT = 13, MARK_MIN_SCALE = 0.75
   const MARK_ZOOM_GROWTH = 0.15, MARK_MAX_GROWTH = 1.6   // free view: size added per zoom doubling past home, and the most
+  const MARK_HOVER_SCALE = 1.6   // a hovered marker's size
   function roadSidesOf(road) {
     const below = p => { const w = roadPos(p); w[1] -= ROAD_THICKNESS; return w }
     const wall = (p, q) => ({ polygon: [roadPos(p), roadPos(q), below(q), below(p)] })
@@ -505,7 +569,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
       const laps = [[ci, '--ramp2-lo', '--ramp2-hi', 8], [fi, '--ramp-lo', '--ramp-hi', 6]].filter(([ri]) => ri >= 0 && shown(racers[ri]))
       lapRuns = laps.flatMap(([ri, lo, hi, width]) => {
         const racer = racers[ri], lo4 = rgba(token(lo)), hi4 = rgba(token(hi))
-        const val = i => { const s = racer.rows[i]; return s ? (v.traceMode === 'slip' ? maxSlip(s) : s.speed_kmh) : null }
+        const val = i => { const s = racer.rows[i]; return s ? traceValue(v.traceMode, s) : null }
         return runsOf(racer, ri, onLapPoint(v, racer)).map(run => ({
           ...run, width,
           colors: run.path.map((_, k) => {
@@ -524,7 +588,9 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
         return r.stepReset.flatMap((reset, i) => {
           if (!reset || !(onLine(i * SUB) || onLine((i + 1) * SUB))) return []   // no reset, or off the line
           const { from, to } = reset
-          return [{ ri, p: pos(from.x, from.y, from.z), landing: false }, { ri, p: pos(to.x, to.y, to.z), landing: true }]
+          // tt: the moment each stands for, for hover: the last sample before it was moved, and the reset itself
+          return [{ ri, p: pos(from.x, from.y, from.z), landing: false, tt: v.race.T[i] },
+                  { ri, p: pos(to.x, to.y, to.z), landing: true, tt: reset.t }]
         })
       })
     }
@@ -553,16 +619,20 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     const depthScale = p => Math.max(1, MARK_MIN_SCALE * (m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15]) / vp.focalDistance)
     const markScale = p => growth * (m ? depthScale(p) : 1)
     const viewKey = m ? m.join() + growth : ''
+    // the hovered marker grows like a hovered car's dot (stepMarks)
+    const grown = d => markGrowth.get(markKey(d)) ?? 1
+    const growthKey = [...markGrowth].join()
     const markers = (id, data) => [
       new ScatterplotLayer({
-        id: `${id}-dots`, data, getPosition: d => d.p, radiusUnits: 'pixels', getRadius: d => MARK_RADIUS * markScale(d.p), billboard: true,
+        id: `${id}-dots`, data, getPosition: d => d.p, radiusUnits: 'pixels', getRadius: d => MARK_RADIUS * markScale(d.p) * grown(d), billboard: true,
         getFillColor: d => (d.landing ? other : bg), stroked: true, getLineColor: other, lineWidthUnits: 'pixels', getLineWidth: 2,
-        parameters: { depthCompare: 'always' }, updateTriggers: { getFillColor: [other, bg], getRadius: viewKey },
+        pickable: true, parameters: { depthCompare: 'always' },
+        updateTriggers: { getFillColor: [other, bg], getRadius: [viewKey, growthKey] },
       }),
       new TextLayer({
-        id: `${id}-r`, data, getPosition: d => d.p, getText: () => 'R', characterSet: ['R'], getSize: d => MARK_TEXT * markScale(d.p),
+        id: `${id}-r`, data, getPosition: d => d.p, getText: () => 'R', characterSet: ['R'], getSize: d => MARK_TEXT * markScale(d.p) * grown(d),
         fontFamily: token('--body'), fontWeight: 700, getColor: d => (d.landing ? onOther : other), parameters: { depthCompare: 'always' },
-        updateTriggers: { getColor: [other, onOther], getSize: viewKey },
+        updateTriggers: { getColor: [other, onOther], getSize: [viewKey, growthKey] },
       }),
     ]
     // the road: quads across it, triangulated in 3D (the map's up is y, so a flat 2D triangulation would see each quad
@@ -672,7 +742,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     if (flag.img.complete) ctx.drawImage(flag.img, x - 8.5, y - 8, 16, 16)
   }
 
-  // the spotlit racer's dot (hovered in the roster) eases up to SPOTLIGHT_SCALE, and back down, over SPOTLIGHT_MS
+  // the spotlit racer's dot (hovered in the roster, or on the map) eases up to SPOTLIGHT_SCALE, and back down, over SPOTLIGHT_MS
   const SPOTLIGHT_SCALE = 2.2, SPOTLIGHT_MS = 150, MAX_FRAME_MS = 34
   const dotScale = new Map()   // slot -> the size its dot is drawn at now, 1 = normal
   const scaleOf = racer => dotScale.get(racer.slot) ?? 1
@@ -684,7 +754,8 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     const step = (elapsed / SPOTLIGHT_MS) * (SPOTLIGHT_SCALE - 1)
     let moving = false
     for (const racer of v.race.racers) {
-      const target = racer.slot === v.spotlight ? SPOTLIGHT_SCALE : 1, current = scaleOf(racer)
+      const lit = racer.slot === v.spotlight || racer.slot === hoveredSlot
+      const target = lit ? SPOTLIGHT_SCALE : 1, current = scaleOf(racer)
       const next = current < target ? Math.min(target, current + step) : Math.max(target, current - step)
       dotScale.set(racer.slot, next)
       if (next !== target) moving = true
@@ -703,6 +774,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     if (!p) return
     const [x, y] = p
     if (carsScene(v)) { drawTags(v, racer, sample, x, y, rad, colors); return }   // the 3D car is the dot
+    dots.push({ ri: v.race.racers.indexOf(racer), x, y, rad })
     ctx.beginPath()
     ctx.arc(x, y, rad, 0, 7)
     ctx.fillStyle = token(role)
@@ -731,9 +803,11 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
       ctx.fillStyle = color
       ctx.fillText(text, lx, ly)
     }
-    const slip = s == null ? '—' : Math.round(s * 100) + '%'
+    // ≈: another human's slip, estimated by the recording player's game (see slipApprox on the page)
+    const slip = s == null ? '—' : (v.slipApprox(racer) ? '≈' : '') + Math.round(s * 100) + '%'
+    const drift = sample.drift == null ? '' : ` · ${fmtDrift(sample)} drift`   // none before replay format 4
     tag(racer.name, y - rad, `700 14px ${colors.font}`, colors.fg)
-    tag(`${sample.speed_kmh == null ? '—' : v.fmtSpeed(sample.speed_kmh)} · G${gearTxt(sample.gear)} · ${slip} slip`, y - rad + 16, `500 12.5px ${colors.font}`, colors.muted)
+    tag(`${sample.speed_kmh == null ? '—' : v.fmtSpeed(sample.speed_kmh)} · G${gearTxt(sample.gear)} · ${slip} slip${drift}`, y - rad + 16, `500 12.5px ${colors.font}`, colors.muted)
   }
 
   // a ring where a racer was at a moment: the hovered one in ink, a chart's in its racer's color on a halo
@@ -756,6 +830,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.clearRect(0, 0, W, H)
+    dots = []
     const v = lastV
     if (landShown) {
       land.render(deck.getViewports()[0], { t: v.t, focus: v.focus, compare: v.compare, hidden: v.hiddenDots, cars: v.scene === 'cars' })
@@ -763,7 +838,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     if (!v?.race || !deck.getViewports()[0]) return
     ctx.lineJoin = ctx.lineCap = 'round'
     drawFinish()
-    if (v.hover) ring(v, v.hover.ri, v.hover.tt, token('--fg'), false)
+    if (v.hover && !hoveredMark) ring(v, v.hover.ri, v.hover.tt, token('--fg'), false)   // a marker is its own mark
     for (const m of v.chartMarks ?? []) ring(v, m.ri, m.tt, token(m.color), true)
     // cars, focus and compare last so they sit on top
     const colors = { ground: token('--bg'), fg: token('--fg'), muted: token('--muted'), font: token('--body') }

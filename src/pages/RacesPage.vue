@@ -92,7 +92,7 @@
               @click="pageSize = size; currentPage = 1"
             >{{ size }}</button>
           </div>
-          <span class="hidden sm:inline-flex">
+          <span class="hidden lg:inline-flex">
             <ColumnFilterMenu
               label="Columns"
               heading="Columns to Display"
@@ -117,7 +117,7 @@
 
       <div v-else>
         <!-- Card layout (mobile) -->
-        <div class="sm:hidden divide-y divide-brand-border dark:divide-brand-border-dark">
+        <div class="lg:hidden divide-y divide-brand-border dark:divide-brand-border-dark">
           <div v-for="race in pageRows" :key="race.id" class="py-3">
             <!-- The row stays put while editing; the form opens below it. -->
             <div class="flex items-start gap-2">
@@ -205,7 +205,8 @@
                 :show-expand="!!(race.notes || race.server_name || hasLapTimes(race) || hasRoster(race))"
                 :expanded="!!expanded[race.id]"
                 @toggle-expand="toggleExpanded(race.id)"
-                :editable="isOwnRace(race)"
+                :editable="isOwnRace(race) || isAdmin"
+                :foreign="!isOwnRace(race)"
                 @edit="editing[race.id] = true"
                 @delete="onDelete(race)"
               >
@@ -221,6 +222,7 @@
                 divider
                 :lap-times="race.lap_times_ms"
                 :roster="race.results_roster"
+                :lap-count="race.lap_count"
                 :server-name="race.server_name || ''"
               />
             </div>
@@ -241,7 +243,7 @@
 
         <!-- Table layout (desktop) — no scroll box of its own; a table too
              wide for the page widens the page instead (see .wide-table-page). -->
-        <div class="hidden sm:block">
+        <div class="hidden lg:block">
           <table class="w-full text-sm">
             <thead>
               <tr class="text-left ov ov-lg text-brand-accent dark:text-brand-accent-dark border-b-2 border-brand-strong dark:border-brand-strong-dark">
@@ -349,7 +351,7 @@
                   <td v-if="isSignedIn" class="w-px p-0">
                     <FavoriteStar compact :race-id="race.id" />
                   </td>
-                  <td v-if="columnVisibility.isVisible('date')" class="px-3.5 py-2 whitespace-nowrap tabular text-xs text-brand-muted dark:text-brand-muted-dark">
+                  <td v-if="columnVisibility.isVisible('date')" class="px-3.5 py-2 whitespace-nowrap tabular text-brand-muted dark:text-brand-muted-dark">
                     <span class="inline-flex items-center gap-1">
                       {{ formatDateTime(race.datetime) }}
                       <span
@@ -415,7 +417,8 @@
                       :show-expand="!!(race.notes || race.server_name || hasLapTimes(race) || hasRoster(race))"
                       :expanded="!!expanded[race.id]"
                       @toggle-expand="toggleExpanded(race.id)"
-                      :editable="isOwnRace(race)"
+                      :editable="isOwnRace(race) || isAdmin"
+                      :foreign="!isOwnRace(race)"
                       @edit="editing[race.id] = true"
                       @delete="onDelete(race)"
                     />
@@ -443,6 +446,7 @@
                       divider
                       :lap-times="race.lap_times_ms"
                       :roster="race.results_roster"
+                      :lap-count="race.lap_count"
                       :server-name="race.server_name || ''"
                     />
                   </td>
@@ -595,8 +599,9 @@ const SORT_VALUE_GETTERS = {
   assists: race => formatAssists(race.assists),
   place: race => race.place,
   laps: lapCountValue,
-  lapTime: race => race.lap_time_ms,
-  totalTime: race => race.total_time_ms
+  // 0 = no time recorded: null sorts it last
+  lapTime: race => race.lap_time_ms || null,
+  totalTime: race => race.total_time_ms || null
 }
 
 function toLocalIsoMinute(isoString) {
@@ -678,6 +683,10 @@ export default {
     // Favorites are the signed-in viewer's own, on anyone's races.
     isSignedIn() {
       return !!authStore.user
+    },
+    // Admins can edit/delete anyone's race (RLS allows it too).
+    isAdmin() {
+      return authStore.isAdmin
     },
     // Every visible column, plus Actions, plus the favorite star's when signed in.
     tableColspan() {
@@ -945,8 +954,9 @@ export default {
     },
     formatDateTime,
     formatAssists,
+    // 0 means no time was recorded (e.g. a DNF), same as null
     formatMs(ms) {
-      return formatMsToTime(ms)
+      return ms ? formatMsToTime(ms) : '—'
     },
     lapCount(race) {
       if (race.lap_count != null) return race.lap_count

@@ -26,6 +26,14 @@
               In Steam: right-click <b>Wreckfest</b> → <b>Manage</b> → <b>Browse local files</b>.
               Extract everything there, next to <code class="font-mono text-[13px] text-brand-text dark:text-brand-text-dark bg-brand-surface dark:bg-brand-surface-dark px-1.5 py-0.5">Wreckfest_x64.exe</code>.
             </p>
+            <div class="font-body text-brand-secondary dark:text-brand-secondary-dark text-[15px] mt-5 max-w-xl border-l-4 border-brand-accent dark:border-brand-accent-dark bg-brand-accent/5 dark:bg-brand-accent-dark/10 px-4 py-3">
+              <b class="text-brand-accent dark:text-brand-accent-dark">Upgrading?</b>
+              <ol class="list-decimal pl-5 mt-2 space-y-1.5">
+                <li>Extract the zip the same way, and overwrite any files if asked.</li>
+                <li>In the <code class="font-mono text-[13px] text-brand-text dark:text-brand-text-dark bg-brand-bg dark:bg-brand-bg-dark border border-brand-border dark:border-brand-border-dark px-1.5 py-0.5">scripts</code> folder, delete any old versioned file like <code class="font-mono text-[13px] text-brand-text dark:text-brand-text-dark bg-brand-bg dark:bg-brand-bg-dark border border-brand-border dark:border-brand-border-dark px-1.5 py-0.5">wreckfest_telemetry-v1.2.0.asi</code>. Keep <code class="font-mono text-[13px] text-brand-text dark:text-brand-text-dark bg-brand-bg dark:bg-brand-bg-dark border border-brand-border dark:border-brand-border-dark px-1.5 py-0.5">wreckfest_telemetry.asi</code>.</li>
+              </ol>
+              <p class="mt-2">That's it, you're done. Skip the steps below.</p>
+            </div>
           </div>
         </li>
 
@@ -34,7 +42,7 @@
           <div>
             <h2 class="font-body font-bold text-[22px] text-brand-text dark:text-brand-text-dark">Get your key</h2>
             <p class="font-body text-brand-secondary dark:text-brand-secondary-dark text-[15px] mt-1 max-w-xl">
-              Download your API key (it ties logged races to your account), then drop it in your Wreckfest install's <code class="font-mono text-[13px] text-brand-text dark:text-brand-text-dark bg-brand-surface dark:bg-brand-surface-dark px-1.5 py-0.5">scripts</code> folder, replacing the placeholder file.
+              Download your API key (it ties logged races to your account), then drop it in your Wreckfest install's <code class="font-mono text-[13px] text-brand-text dark:text-brand-text-dark bg-brand-surface dark:bg-brand-surface-dark px-1.5 py-0.5">scripts</code> folder.
             </p>
           </div>
           <router-link v-if="!signedIn" :to="loginRoute" class="ov min-h-[52px] px-7 inline-flex items-center border-2 border-brand-accent dark:border-brand-accent-dark text-brand-accent dark:text-brand-accent-dark hover:bg-brand-accent/10 justify-self-start">Sign in first</router-link>

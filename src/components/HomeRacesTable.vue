@@ -65,6 +65,7 @@
                 :server-name="row.server_name || ''"
                 :lap-times="row.lap_times_ms || []"
                 :roster="row.results_roster || []"
+                :lap-count="row.lap_count"
               />
             </td>
           </tr>

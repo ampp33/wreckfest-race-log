@@ -303,7 +303,7 @@
               :key="view.key"
               :to="view.to"
               class="flex min-h-[44px] items-center border-b border-white/20 text-[15px]"
-              :class="{ 'font-bold': view.active }"
+              :class="view.active ? mobileActiveClass : null"
               @click="mobileMenu = null"
             >{{ view.label }}</router-link>
 
@@ -313,13 +313,13 @@
               <router-link
                 to="/help"
                 class="flex min-h-[44px] items-center border-b border-white/20 text-[15px]"
-                active-class="font-bold"
+                :active-class="mobileActiveClass"
                 @click="mobileMenu = null"
               >Help</router-link>
               <router-link
                 to="/news"
                 class="flex min-h-[44px] items-center border-b border-white/20 text-[15px]"
-                active-class="font-bold"
+                :active-class="mobileActiveClass"
                 @click="mobileMenu = null"
               >News</router-link>
             </template>
@@ -332,7 +332,7 @@
                 :key="item.to"
                 :to="item.to"
                 class="flex min-h-[44px] items-center border-b border-white/20 text-[15px]"
-                active-class="font-bold"
+                :active-class="mobileActiveClass"
                 @click="mobileMenu = null"
               >{{ item.label }}</router-link>
             </template>
@@ -341,7 +341,7 @@
               <router-link
                 to="/plugin"
                 class="flex min-h-[44px] items-center border-b border-white/20 text-[15px]"
-                active-class="font-bold"
+                :active-class="mobileActiveClass"
                 @click="mobileMenu = null"
               >Install Plugin</router-link>
             </template>
@@ -353,7 +353,7 @@
                 :key="item.to"
                 :to="item.to"
                 class="flex min-h-[44px] items-center border-b border-white/20 text-[15px]"
-                active-class="font-bold"
+                :active-class="mobileActiveClass"
                 @click="mobileMenu = null"
               >{{ item.label }}</router-link>
             </template>
@@ -363,7 +363,7 @@
               <router-link
                 to="/settings/profile"
                 class="flex min-h-[44px] items-center border-b border-white/20 text-[15px]"
-                active-class="font-bold"
+                :active-class="mobileActiveClass"
                 @click="mobileMenu = null"
               >Profile</router-link>
               <button
@@ -452,6 +452,10 @@ export default {
       recent: recentDriversStore,
       // Which mobile drop-down is open: 'scope', 'class', 'menu' or null.
       mobileMenu: null,
+      // The phone menu's current row: a light white band inside the menu's
+      // padding, so its divider lines up with the others; the label steps in
+      // off the band's edge.
+      mobileActiveClass: 'bg-white/[0.18] px-3 font-semibold',
       desktopScopeOpen: false,
       desktopClassOpen: false,
       // The scope of the last scoped page you were on, so pages outside any
