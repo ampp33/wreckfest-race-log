@@ -26,7 +26,7 @@ const LOW_SHADE = 0.1, HIGH_SHADE = 0.45   // the land's gray at the road's lowe
 // With the game's land, the road's surfaces in their own colors (tarmac and gravel, sampled from the game's top-down
 // view of Clayridge) and all other ground one muted earth tone: the game's surface types are how it drives, not how
 // it looks (Clayridge's forest floor is "sand"), so only the road's are worth telling apart.
-const SURFACE_COLORS = { land: '#857B67', grass: '#857B67', sand: '#857B67', gravel: '#7A7367', mud: '#857B67', asphalt: '#62625E' }
+const SURFACE_COLORS = { land: '#857B67', grass: '#857B67', sand: '#857B67', gravel: '#7A7367', mud: '#857B67', asphalt: '#42423F' }
 const LOW_LAND_DARKER = 0.3          // the island's lowest point this much darker than its highest (toward black)
 const ROAD_DARKER = 0                // the road's share darker than the same surface in the land: none, the edge lines outline it
                                      // (tarmac and gravel: sampled from the game's own top-down view of Clayridge)

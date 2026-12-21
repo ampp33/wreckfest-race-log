@@ -22,7 +22,7 @@
 // Colors come from the canvas's CSS custom properties (--s1, --ramp-lo, ...), so the page's tokens rule.
 import { Deck, OrbitView, OrbitViewport } from '@deck.gl/core'
 import { PathLayer, ScatterplotLayer, SolidPolygonLayer, TextLayer } from '@deck.gl/layers'
-import { SUB, at, hasPos, maxSlip, fmtDrift, traceValue, gearTxt, clamp, median, lapCrossings } from './raceReplay.js'
+import { SUB, at, hasPos, maxSlip, fmtDrift, traceValue, gearTxt, carTxt, clamp, median, lapCrossings } from './raceReplay.js'
 import { createReplayLand } from './replayLand.js'
 import flagSvg from '../assets/icons/flag.svg?raw'
 
@@ -794,20 +794,35 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
   function drawTags(v, racer, sample, x, y, rad, colors) {
     if (!v.labeled.has(racer.slot)) return
     const lx = x + rad + 5, s = maxSlip(sample)
-    const tag = (text, ly, font, color) => {
+    // trial: in the cars scene the tags are inverted, light text on a dark halo, to stand off the land and the cars
+    const inverted = carsScene(v)
+    const halo = inverted ? colors.fg : colors.ground, ink = inverted ? colors.ground : colors.fg
+    const quiet = inverted ? colors.ground : colors.muted   // the stats line: set apart by its lighter weight and size
+    // text at (from, ly) on a halo; -> where the next text on the line starts
+    const tag = (text, ly, font, color, from = lx) => {
       ctx.font = font
       ctx.textAlign = 'left'
-      ctx.lineWidth = 3
-      ctx.strokeStyle = colors.ground
-      ctx.strokeText(text, lx, ly)
+      ctx.lineWidth = inverted ? 4 : 3
+      ctx.strokeStyle = halo
+      ctx.strokeText(text, from, ly)
       ctx.fillStyle = color
-      ctx.fillText(text, lx, ly)
+      ctx.fillText(text, from, ly)
+      return from + ctx.measureText(text).width
     }
     // ≈: another human's slip, estimated by the recording player's game (see slipApprox on the page)
     const slip = s == null ? '—' : (v.slipApprox(racer) ? '≈' : '') + Math.round(s * 100) + '%'
     const drift = sample.drift == null ? '' : ` · ${fmtDrift(sample)} drift`   // none before replay format 4
-    tag(racer.name, y - rad, `700 14px ${colors.font}`, colors.fg)
-    tag(`${sample.speed_kmh == null ? '—' : v.fmtSpeed(sample.speed_kmh)} · G${gearTxt(sample.gear)} · ${slip} slip${drift}`, y - rad + 16, `500 12.5px ${colors.font}`, colors.muted)
+    const LINE_PX = 16, statsFont = `500 12.5px ${colors.font}`, statsY = y - rad + LINE_PX
+    tag(racer.name, y - rad, `700 14px ${colors.font}`, ink)
+    // in the cars scene there's no dot to carry the race position: it leads the stats line, in the accent color
+    let statsAt = lx
+    if (carsScene(v) && sample.position != null) {
+      statsAt = tag(`P${sample.position}`, statsY, `700 12.5px ${colors.font}`, colors.accent)
+      statsAt = tag(' · ', statsY, statsFont, colors.other, statsAt)
+    }
+    tag(`${sample.speed_kmh == null ? '—' : v.fmtSpeed(sample.speed_kmh)} · G${gearTxt(sample.gear)} · ${slip} slip${drift}`, statsY, statsFont, quiet, statsAt)
+    const car = carTxt(racer.car)
+    if (car) tag(car, statsY + LINE_PX, statsFont, quiet)
   }
 
   // a ring where a racer was at a moment: the hovered one in ink, a chart's in its racer's color on a halo
@@ -841,7 +856,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     if (v.hover && !hoveredMark) ring(v, v.hover.ri, v.hover.tt, token('--fg'), false)   // a marker is its own mark
     for (const m of v.chartMarks ?? []) ring(v, m.ri, m.tt, token(m.color), true)
     // cars, focus and compare last so they sit on top
-    const colors = { ground: token('--bg'), fg: token('--fg'), muted: token('--muted'), font: token('--body') }
+    const colors = { ground: token('--bg'), fg: token('--fg'), muted: token('--muted'), accent: token('--accent'), other: token('--other'), font: token('--body') }
     stepDotScales(v)
     const rank = racer => (scaleOf(racer) > 1 ? 3 : racer.slot === v.focus ? 2 : racer.slot === v.compare ? 1 : 0)
     ;[...v.race.racers].sort((a, b) => rank(a) - rank(b)).forEach(racer => drawCar(v, racer, colors))
