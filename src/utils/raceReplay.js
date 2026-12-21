@@ -9,7 +9,8 @@
 //         health: 0-100; damage: per sector 0 intact .. 1+ destroyed (see fromStored); both from stored v2 on.
 //         resets: [{ slot, t, from: {x, y, z}, to: {x, y, z} }], the plugin's (stored v3 on); none, none shown.
 //         pitch (nose up +), roll (right side down +), yaw (0 along +z, 90 along +x): degrees, the car's own
-//         orientation (stored v4 on), else null. vy: vertical speed, m/s, up + (stored v5 on), else null.
+//         orientation (yaw: stored v4's hdg on, pitch and roll v5 on), else null. vy: vertical speed, m/s, up + (stored
+//         v5 on), else null.
 
 export const SUB = 6   // curve points per recorded sample (from one sample to the next, whatever the rate)
 
@@ -453,7 +454,8 @@ export function fromStored(file, raceRow) {
         lap_time_ms: clock - (ends[done - 1] ?? 0), last_lap_ms: racer.laps_ms[done - 1] ?? 0,
         x: racer.x[k] / 10, y: racer.y[k] / 10, z: racer.z[k] / 10, speed_kmh: racer.kmh[k], gear: racer.gear[k], slip: racer.slip[k]?.map(v => v / 100),
         health: racer.hp?.[k] ?? null, damage: racer.dmg?.[k]?.map(v => v / 100) ?? null,
-        pitch: racer.pitch?.[k] ?? null, roll: racer.roll?.[k] ?? null, yaw: racer.yaw?.[k] ?? null,
+        // yaw: the plugin's hdg (0..359); its own yaw field only in early test replays
+        pitch: racer.pitch?.[k] ?? null, roll: racer.roll?.[k] ?? null, yaw: racer.hdg?.[k] ?? racer.yaw?.[k] ?? null,
         vy: racer.vy?.[k] != null ? racer.vy[k] / 10 : null,
       }]
     }),
