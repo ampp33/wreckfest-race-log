@@ -28,6 +28,9 @@ create table if not exists wf1.track_variations (
     -- viewer. Extracted from the game's files by tools/extract-track-routes.py and loaded with the SQL it writes; its
     -- shape is documented there.
     route jsonb,
+    -- the land around that road (heights and surfaces on a grid), for the replay viewer's 3D landscape. Extracted by
+    -- tools/extract-track-terrain.py and loaded with the SQL it writes; its shape is documented there.
+    terrain jsonb,
     unique (track_id, slug)
 );
 
@@ -44,6 +47,7 @@ create table if not exists wf1.vehicles (
 -- if they're missing. Safe to leave in even on a fresh install.
 alter table wf1.vehicles add column if not exists image_url text;
 alter table wf1.track_variations add column if not exists route jsonb;
+alter table wf1.track_variations add column if not exists terrain jsonb;
 
 -- Goals: per-user lap-time goal and notes for a track variation.
 create table if not exists wf1.goals (
@@ -1099,7 +1103,6 @@ drop function if exists wf1.insert_race_with_api_key_wf1(
     text, text, text, text, integer, integer, integer, integer,
     integer, integer, integer, integer, text, integer, jsonb, jsonb, jsonb, integer, text, text, jsonb, text
 );
-
 create or replace function wf1.insert_race_with_api_key_wf1(
     api_key            text,
     track              text,
@@ -2069,6 +2072,37 @@ drop policy if exists "replays select where race visible" on wf1.replays;
 create policy "replays select where race visible" on wf1.replays
     for select using (exists (select 1 from wf1.races r where r.id = race_id));
 
+-- R2 files to delete: a replay row going away (its race deleted, via the
+-- cascade) queues its storage_url here, and the move-replays mover deletes
+-- the R2 object and the row. Service role only (RLS on, no policies).
+create table if not exists wf1.replay_deletions (
+    storage_url text primary key,
+    attempts    integer not null default 0,  -- failed deletes; the mover gives up after 5
+    last_error  text,
+    created_at  timestamptz not null default now()
+);
+alter table wf1.replay_deletions enable row level security;
+
+create or replace function wf1.queue_replay_deletion()
+returns trigger
+language plpgsql
+security definer set search_path = wf1
+as $$
+begin
+    if old.storage_url is not null then
+        insert into wf1.replay_deletions (storage_url) values (old.storage_url)
+        on conflict do nothing;
+    end if;
+    return old;
+end;
+$$;
+revoke execute on function wf1.queue_replay_deletion() from public, anon, authenticated;
+
+drop trigger if exists replays_queue_r2_deletion on wf1.replays;
+create trigger replays_queue_r2_deletion
+    after delete on wf1.replays
+    for each row execute function wf1.queue_replay_deletion();
+
 -- pg_cron runs this every 10 seconds; it only calls the Edge Function when
 -- something is waiting, so idle time costs no function invocations. Needs
 -- the project URL in Vault once:
@@ -2082,7 +2116,8 @@ language plpgsql
 security definer set search_path = wf1
 as $$
 begin
-    if exists (select 1 from wf1.replays where status = 'pending' and attempts < 5) then
+    if exists (select 1 from wf1.replays where status = 'pending' and attempts < 5)
+       or exists (select 1 from wf1.replay_deletions where attempts < 5) then
         perform net.http_post(
             url := (select decrypted_secret from vault.decrypted_secrets where name = 'project_url')
                    || '/functions/v1/move-replays',
@@ -2096,6 +2131,148 @@ revoke execute on function wf1.run_replay_mover() from public, anon, authenticat
 
 -- named, so re-running this file updates the job instead of adding another
 select cron.schedule('move-replays', '10 seconds', 'select wf1.run_replay_mover()');
+
+-- =====================================================================
+-- Admin race editor (src/pages/AdminRaceEditPage.vue): read and change
+-- every column of a race, its races_private row and its replay, for any
+-- driver. Admin only; bypasses the owner-only RLS policies above.
+-- =====================================================================
+
+-- [{name, type, generated}] for wf1.<p_table>'s columns, in table order,
+-- minus p_skip — so the editor can render a field per column.
+create or replace function wf1.admin_columns(p_table text, p_skip text[] default '{}')
+returns jsonb
+language sql stable set search_path = wf1
+as $$
+    select jsonb_agg(jsonb_build_object(
+               'name', a.attname,
+               'type', format_type(a.atttypid, a.atttypmod),
+               'generated', a.attgenerated <> ''
+           ) order by a.attnum)
+    from pg_attribute a
+    where a.attrelid = format('wf1.%I', p_table)::regclass
+      and a.attnum > 0 and not a.attisdropped
+      and a.attname <> all (p_skip)
+$$;
+
+-- "col = n.col, ..." for the writable columns of wf1.<p_table> that
+-- p_patch names, minus p_skip; null when it names none. Column names come
+-- from the catalog, never from the patch, so the dynamic SQL is safe.
+create or replace function wf1.admin_patch_set_list(p_table text, p_patch jsonb, p_skip text[])
+returns text
+language sql stable set search_path = wf1
+as $$
+    select string_agg(format('%I = n.%I', a.attname, a.attname), ', ')
+    from pg_attribute a
+    where a.attrelid = format('wf1.%I', p_table)::regclass
+      and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''
+      and a.attname <> all (p_skip)
+      and a.attname in (select jsonb_object_keys(p_patch))
+$$;
+
+revoke execute on function wf1.admin_columns(text, text[]) from public, anon, authenticated;
+revoke execute on function wf1.admin_patch_set_list(text, jsonb, text[]) from public, anon, authenticated;
+
+-- The race, its private row (all nulls when it has none yet) and its
+-- replay row (null when none; never raw), plus each table's columns.
+create or replace function wf1.admin_get_race(p_race_id uuid)
+returns jsonb
+language plpgsql
+security definer stable set search_path = wf1
+as $$
+begin
+    if not wf1.is_admin(auth.uid()) then
+        raise exception 'Unauthorized: admin access required';
+    end if;
+
+    return (
+        select jsonb_build_object(
+            'race', to_jsonb(r),
+            'private', coalesce(
+                (select to_jsonb(p) from wf1.races_private p where p.race_id = r.id),
+                to_jsonb(jsonb_populate_record(null::wf1.races_private, '{}'))
+            ),
+            'replay', (select to_jsonb(x) - 'raw' from wf1.replays x where x.race_id = r.id),
+            'columns', jsonb_build_object(
+                'races', wf1.admin_columns('races'),
+                'races_private', wf1.admin_columns('races_private'),
+                'replays', wf1.admin_columns('replays', array['raw'])
+            )
+        )
+        from wf1.races r
+        where r.id = p_race_id
+    );
+end;
+$$;
+
+-- Applies only the columns each patch names (null patch = leave that table
+-- alone). p_replay_raw (base64 gzipped replay JSON) replaces the replay
+-- file: the row goes back to 'pending' and the move-replays mover uploads
+-- it over the old R2 object. Primary keys and generated columns can't change.
+create or replace function wf1.admin_update_race(
+    p_race_id    uuid,
+    p_race       jsonb default null,
+    p_private    jsonb default null,
+    p_replay     jsonb default null,
+    p_replay_raw text  default null
+)
+returns void
+language plpgsql
+security definer set search_path = wf1
+as $$
+declare
+    v_set text;
+    v_raw bytea;
+begin
+    if not wf1.is_admin(auth.uid()) then
+        raise exception 'Unauthorized: admin access required';
+    end if;
+    if not exists (select 1 from wf1.races where id = p_race_id) then
+        raise exception 'Race not found';
+    end if;
+
+    v_set := wf1.admin_patch_set_list('races', p_race, array['id']);
+    if v_set is not null then
+        execute format('update wf1.races t set %s from jsonb_populate_record(null::wf1.races, $1) n where t.id = $2', v_set)
+            using p_race, p_race_id;
+        -- races_private.user_id is denormalized from races.user_id
+        update wf1.races_private p set user_id = r.user_id
+        from wf1.races r
+        where r.id = p.race_id and p.race_id = p_race_id;
+    end if;
+
+    v_set := wf1.admin_patch_set_list('races_private', p_private, array['race_id']);
+    if v_set is not null then
+        insert into wf1.races_private (race_id, user_id)
+        select id, user_id from wf1.races where id = p_race_id
+        on conflict (race_id) do nothing;
+        execute format('update wf1.races_private t set %s from jsonb_populate_record(null::wf1.races_private, $1) n where t.race_id = $2', v_set)
+            using p_private, p_race_id;
+    end if;
+
+    v_set := wf1.admin_patch_set_list('replays', p_replay, array['race_id', 'raw']);
+    if v_set is not null then
+        execute format('update wf1.replays t set %s from jsonb_populate_record(null::wf1.replays, $1) n where t.race_id = $2', v_set)
+            using p_replay, p_race_id;
+    end if;
+
+    -- After the row patch, so a new file always ends up pending.
+    if p_replay_raw is not null then
+        v_raw := decode(p_replay_raw, 'base64');
+        if length(v_raw) < 18 or substring(v_raw from 1 for 2) <> '\x1f8b'::bytea then
+            raise exception 'replay must be gzip data';
+        end if;
+        if length(v_raw) > 2 * 1024 * 1024 then
+            raise exception 'replay must be at most 2 MB gzipped';
+        end if;
+        insert into wf1.replays (race_id, raw, size_bytes)
+        values (p_race_id, v_raw, length(v_raw))
+        on conflict (race_id) do update
+            set raw = excluded.raw, size_bytes = excluded.size_bytes, status = 'pending',
+                attempts = 0, last_error = null, stored_at = null;
+    end if;
+end;
+$$;
 
 -- =====================================================================
 -- Schema-level grants: `public` gets these from Supabase's project
@@ -2124,3 +2301,5 @@ grant update (read_at) on wf1.notification_recipients to authenticated;
 revoke all on wf1.replays from anon, authenticated;
 grant select (race_id, status, storage_url, size_bytes, created_at, stored_at) on wf1.replays to anon, authenticated;
 grant select, update on wf1.replays to service_role;
+revoke all on wf1.replay_deletions from anon, authenticated;
+grant select, update, delete on wf1.replay_deletions to service_role;

@@ -1,13 +1,17 @@
 // The race replay's 3D track map, drawn by deck.gl (WebGL): the paths go to the GPU once (again only when what's shown
 // changes), so moving the camera just changes the view. What's small and changes every frame -- the cars and their
 // labels, the start/finish strip and its badges, the hover and chart rings -- is drawn on a 2D canvas laid over it,
-// placed with deck.gl's own camera after each frame it renders.
+// placed with deck.gl's own camera after each frame it renders. Under it all, when the race has its track's road, the
+// land around it (replayLand.js, three.js, through the same camera): the land, the road and, in the cars scene, the
+// cars themselves in place of the dots and lines.
 //
 // createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onLineJump }):
 //   view()  -> what to draw, read fresh on every draw: { race, t, focus, compare, spotlight (a slot to magnify), traceMode, inactivePaths, allLaps, highlightAll, scaleMax,
-//              hiddenLines, hiddenDots, labeled, hover, chartMarks: [{ ri, tt, color }], elevation, fmtSpeed (km/h -> text), area: { cx, cy, w, h } }.
+//              hiddenLines, hiddenDots, labeled, hover, chartMarks: [{ ri, tt, color }], elevation, fmtSpeed (km/h -> text), area: { cx, cy, w, h },
+//              scene: 'cars' (3D cars on the land, no lines or dots) or 'path' (the lines and dots on it), dark }.
 //              Because draw() reads it, wrapping draw() in a Vue watchEffect redraws whenever any of it changes.
-//   onHover(hit, x, y) -> called with { ri, tt } (racer index, exact time) under the mouse, or null.
+//   onHover(hit, x, y) -> called with { ri, tt } (racer index, exact time) under the mouse, or null: a moment on a
+//              line, or in the cars scene a car (at the replay's time).
 //   onTap(hit, x, y) -> a touch tap (once it can't be the first half of a double-tap): the line moment under it, or null.
 //   onDoubleTap(zone) -> a touch double-tap: on the map's 'left' or 'right' sixth (the skip zones), or else 'middle'.
 //   onLineJump(hit) -> a mouse double-click on a line: its moment, { ri, tt }. (Desktop only for now: on touch, a
@@ -18,6 +22,7 @@
 import { Deck, OrbitView, OrbitViewport } from '@deck.gl/core'
 import { PathLayer, ScatterplotLayer, SolidPolygonLayer, TextLayer } from '@deck.gl/layers'
 import { SUB, at, hasPos, maxSlip, gearTxt, clamp, median, lapCrossings } from './raceReplay.js'
+import { createReplayLand } from './replayLand.js'
 import flagSvg from '../assets/icons/flag.svg?raw'
 
 // Where the start/finish line is: the game's own (the track's route, race.road.finish) when it's known, as
@@ -136,6 +141,16 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
   canvas.after(over)
   const ctx = over.getContext('2d')
   const token = name => getComputedStyle(canvas).getPropertyValue(name).trim()
+  // the land under the map, on its own canvas behind deck's; without it (no WebGL for a second context) the map is
+  // drawn as it was before the land, its own road and all
+  const under = document.createElement('canvas')
+  under.setAttribute('aria-hidden', 'true')
+  under.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none'
+  canvas.before(under)
+  let land = null
+  try { land = createReplayLand(under) } catch (err) { console.error(err); under.remove() }
+  let landShown = false   // the land is drawn this race (it has its road)
+  const carsScene = v => landShown && v.scene === 'cars'
 
   let race = null, elevation = 1, finish = null, finishBadges = []   // badges: [[x, y]] on screen, for hover
   let mode = 'free', viewState = null, baseZoom = 0, lastV = null
@@ -225,6 +240,22 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     return { ri: run.ri, tt: T[i] + (samples - i) * ((T[i + 1] ?? T[i]) - T[i]) }
   }
 
+  // In the cars scene: the car within CAR_PICK_PX of a screen point (the nearest), at the replay's time, or null.
+  const CAR_PICK_PX = 22
+  function carHit(x, y) {
+    const v = lastV
+    if (!v?.race || !carsScene(v)) return null
+    let best = null, bestDistance = CAR_PICK_PX
+    v.race.racers.forEach((racer, ri) => {
+      if (v.hiddenDots?.has(racer.slot)) return
+      const sample = at(v.race, racer, v.t), p = hasPos(sample) && toScreen(sample.x, sample.y, sample.z)
+      const distance = p ? Math.hypot(p[0] - x, p[1] - y) : Infinity
+      if (distance < bestDistance) { best = { ri, tt: v.t }; bestDistance = distance }
+    })
+    return best
+  }
+  const hitAt = info => (lastV && carsScene(lastV) ? carHit(info.x, info.y) : hitOf(info))
+
   const deck = new Deck({
     canvas,
     views: new PaddedOrbitView({ orbitAxis: 'Y', fovy: 35 }),
@@ -246,6 +277,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
       if (event?.pointerType === 'touch') return
       const onBadge = finishBadges.some(b => Math.hypot(info.x - b[0], info.y - b[1]) <= BADGE_R + 2)
       canvas.title = onBadge ? 'Start / finish line' : ''
+      if (lastV && carsScene(lastV)) return   // the cars are hovered from the pointer (below)
       const hit = onBadge ? null : hitOf(info)
       if (hit || view().hover) onHover(hit, info.x, info.y)
     },
@@ -262,11 +294,20 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
         return
       }
       lastTap = { x, y, t }
-      const hit = hitOf(info)
+      const hit = hitAt(info)
       tapTimer = setTimeout(() => onTap(hit, x, y), DOUBLE_MS)
     },
     onAfterRender: () => drawOverlay(),
   })
+
+  // the cars scene has no deck layers to pick, so the cars are hovered from the pointer itself
+  canvas.addEventListener('pointermove', e => {
+    if (e.pointerType === 'touch' || !lastV || !carsScene(lastV)) return
+    const hit = carHit(e.offsetX, e.offsetY)
+    canvas.title = ''
+    if (hit || view().hover) onHover(hit, e.offsetX, e.offsetY)
+  })
+  canvas.addEventListener('pointerleave', () => { if (lastV && carsScene(lastV) && view().hover) onHover(null) })
 
   // a mouse double-click on a line jumps to its moment
   canvas.addEventListener('dblclick', e => {
@@ -537,8 +578,9 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     })
     const marksOf = ri => resetMarks.filter(m => m.ri === ri)
     const lapRunsOf = ri => lapRuns.filter(run => run.ri === ri)
-    // shortcut: no drop shadow under the colored laps (a translucent wide line darkens wherever it overlaps itself on
-    // the GPU); add one as a separate soft-edged layer if it's missed
+    // on the land, the land draws the road (and there's no plane to ring); the cars scene has no lines either
+    if (carsScene(v)) return []
+    if (landShown) return racerLines()
     return [
       // the ring: the page's ink a little stronger than its --line rules (.3 vs .18)
       line('ground-ring', groundRing(v.race.bounds), { getColor: rgba(token('--line')).with(3, 77), getWidth: 1, capRounded: false }),
@@ -547,6 +589,11 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
       roadArea('road-safe', roadSafe, roadColor.with(3, ROAD_ALPHA)),
       roadArea('road-race', roadRace, roadColor.with(3, ROAD_RACE_ALPHA)),
       line('road-edges', roadEdges, { getColor: roadColor.with(3, ROAD_EDGE_ALPHA), getWidth: 1.5, updateTriggers: { getColor: [roadColor.join()] } }),
+      ...racerLines(),
+    ]
+    // shortcut: no drop shadow under the colored laps (a translucent wide line darkens wherever it overlaps itself on
+    // the GPU); add one as a separate soft-edged layer if it's missed
+    function racerLines() { return [
       racerLine('gray-band', grayRuns, { getColor: grid, getWidth: 14, pickable: true }),
       racerLine('lap-border', borderRuns, { getColor: grid, getWidth: 14, pickable: true }),
       racerLine('gray-line', grayRuns, { getColor: rgba(token('--other')), getWidth: 2.5 }),
@@ -557,7 +604,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
       ...markers('reset-compare', marksOf(ci)),
       racerLine('lap-focus', lapRunsOf(fi), { getColor: d => d.colors, getWidth: d => d.width, pickable: true }),
       ...markers('reset-focus', marksOf(fi)),
-    ]
+    ] }
   }
 
   // ---------------------------------------------------------------- the overlay (2D)
@@ -655,6 +702,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     const p = toScreen(sample.x, sample.y, sample.z)
     if (!p) return
     const [x, y] = p
+    if (carsScene(v)) { drawTags(v, racer, sample, x, y, rad, colors); return }   // the 3D car is the dot
     ctx.beginPath()
     ctx.arc(x, y, rad, 0, 7)
     ctx.fillStyle = token(role)
@@ -667,7 +715,11 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     ctx.fillText(sample.position, x, y + 1)
+    drawTags(v, racer, sample, x, y, rad, colors)
+  }
 
+  // a labeled racer's name, and speed, gear and slip, beside its dot (rad: the dot's radius) at (x, y)
+  function drawTags(v, racer, sample, x, y, rad, colors) {
     if (!v.labeled.has(racer.slot)) return
     const lx = x + rad + 5, s = maxSlip(sample)
     const tag = (text, ly, font, color) => {
@@ -705,6 +757,9 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.clearRect(0, 0, W, H)
     const v = lastV
+    if (landShown) {
+      land.render(deck.getViewports()[0], { t: v.t, focus: v.focus, compare: v.compare, hidden: v.hiddenDots, cars: v.scene === 'cars' })
+    }
     if (!v?.race || !deck.getViewports()[0]) return
     ctx.lineJoin = ctx.lineCap = 'round'
     drawFinish()
@@ -723,9 +778,12 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     const v = view()   // read in full, so the page's watchEffect sees every input
     if (failed) return
     lastV = v
-    if (!v.race) { deck.setProps({ layers: [] }); drawOverlay(); return }
+    if (!v.race) { landShown = false; land?.hide(); deck.setProps({ layers: [] }); drawOverlay(); return }
     elevation = v.elevation
     setPadding(v.area)
+    landShown = !!(land && v.race.road)
+    if (landShown) land.show({ race: v.race, elevation: v.elevation, dark: v.dark })
+    else land?.hide()
     if (v.race !== race) {   // a new race: fresh camera on its track
       race = v.race
       finish = finishLine(v.race)

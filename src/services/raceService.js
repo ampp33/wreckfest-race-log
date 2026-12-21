@@ -159,6 +159,18 @@ export async function getTrackRoute(variationId) {
   return data?.route ?? null
 }
 
+// A variation's land around its road (see tools/extract-track-terrain.py), or null when it has none. Kept apart from
+// getTrackRoute: it's a few hundred KB, fetched only by the replay.
+export async function getTrackTerrain(variationId) {
+  const { data, error } = await supabase
+    .from('track_variations')
+    .select('terrain')
+    .eq('id', variationId)
+    .maybeSingle()
+  if (error) throw error
+  return data?.terrain ?? null
+}
+
 // The lap splits and results roster a `light` list fetch left out.
 export async function getRaceDetails(id) {
   const { data, error } = await supabase

@@ -21,6 +21,7 @@ const HelpPage = () => import('../pages/HelpPage.vue')
 const NewsPage = () => import('../pages/NewsPage.vue')
 const NotificationsPage = () => import('../pages/NotificationsPage.vue')
 const AdminNotificationsPage = () => import('../pages/AdminNotificationsPage.vue')
+const AdminRaceEditPage = () => import('../pages/AdminRaceEditPage.vue')
 const CommunityPage = () => import('../pages/CommunityPage.vue')
 const CommunityUsersPage = () => import('../pages/CommunityUsersPage.vue')
 const CommunityStatsPage = () => import('../pages/CommunityStatsPage.vue')
@@ -60,6 +61,10 @@ const routes = [
   { path: '/race/:raceId', name: 'race', component: RacePage, meta: { public: true } },
   // Telemetry replay: /replay/<raceId> loads that race's stored replay; bare /replay takes a dropped .json.
   { path: '/replay/:raceId?', name: 'replay', component: RaceReplayPage, meta: { public: true } },
+  // Replay lab: design concepts for the replay page, ?look=1..8. Dev server only; not in a build.
+  ...(import.meta.env.DEV
+    ? [{ path: '/replay-lab/:raceId?', name: 'replay-lab', component: () => import('../pages/ReplayLabPage.vue'), meta: { public: true } }]
+    : []),
 
   // Community: every public driver's races. Same components as a driver's
   // pages, switched into community mode by meta.scope.
@@ -87,6 +92,8 @@ const routes = [
   { path: '/admin/api-keys', name: 'admin-api-keys', component: AdminApiKeysPage, meta: { requiresAdmin: true } },
   { path: '/admin/feedback', name: 'admin-feedback', component: AdminFeedbackPage, meta: { requiresAdmin: true } },
   { path: '/admin/notifications', name: 'admin-notifications', component: AdminNotificationsPage, meta: { requiresAdmin: true } },
+  // Same shape as /race/:raceId on purpose: RaceRowActions builds it as '/admin' + the race page path.
+  { path: '/admin/race/:raceId', name: 'admin-race-edit', component: AdminRaceEditPage, meta: { requiresAdmin: true } },
 
   { path: '/:pathMatch(.*)*', redirect: '/' }
 ]

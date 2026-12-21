@@ -169,6 +169,12 @@
       </div>
       <div class="stack">
         <div class="legend">
+          <span class="ov">Display Mode<InfoTip :text="HELP.scene" /></span>
+          <div id="scene" class="grid2" role="group" aria-label="Display mode">
+            <button v-for="[v, l] in SCENES" :key="v" :class="{ on: scene === v }" @click="scene = v">{{ l }}</button>
+          </div>
+        </div>
+        <div class="legend">
           <span class="ov">Units<InfoTip :text="HELP.units" /></span>
           <div id="units" class="grid2" role="group" aria-label="Units">
             <button v-for="[v, l] in UNITS" :key="v" :class="{ on: units === v }" @click="units = v">{{ l }}</button>
@@ -343,8 +349,8 @@ import PartsBadge from '../components/PartsBadge.vue'
 import { classLetterColor } from '../utils/piInfo.js'
 import { formatAssists } from '../utils/assistsFormat.js'
 import { useRoute, useRouter } from 'vue-router'
-import { buildRace, fromStored, roadFromRoute, at, lapCrossings, lapStart, maxSlip, fmtT, fmtT2, fmtMs, gearTxt, carTxt, clamp } from '../utils/raceReplay.js'
-import { getRace, getTrackRoute } from '../services/raceService.js'
+import { buildRace, fromStored, roadFromRoute, terrainFromStored, at, lapCrossings, lapStart, maxSlip, fmtT, fmtT2, fmtMs, gearTxt, carTxt, clamp } from '../utils/raceReplay.js'
+import { getRace, getTrackRoute, getTrackTerrain } from '../services/raceService.js'
 import { createReplayMap } from '../utils/replayMap.js'
 import { prefsStore } from '../stores/prefsStore.js'
 import { formatMsToTime } from '../utils/timeFormat.js'
@@ -444,7 +450,8 @@ const SHOW = [
 ]
 const CAMERAS = [['free', 'Free'], ['follow', 'Follow'], ['chase', 'Chase']]
 const TRACES = [['slip', 'Slip'], ['speed', 'Speed']]
-const ELEVATIONS = [[1, 'Real'], [3, '3×'], [6, '6×']]
+const ELEVATIONS = [[1, 'Real'], [2, '2×'], [3, '3×']]
+const SCENES = [['cars', 'Cars'], ['path', 'Path']]
 const SHOW_HIDE = [[true, 'Show'], [false, 'Hide']], ON_OFF = [[true, 'On'], [false, 'Off']]
 const PATH_OPTS = [
   { key: 'inactive', id: 'inactivepaths', label: 'Inactive racer paths', choices: SHOW_HIDE },
@@ -489,7 +496,8 @@ const classOf = racer => { const [letter, ...rest] = String(roster.value[racer.s
 const tuneTxt = t => { const v = t && [t.suspension, t.gear_ratio, t.differential, t.brake_balance]; return v && !v.some(x => x == null) ? v.join('') : '—' }
 // Fixed color scales, never derived from the race, so a color means the same value in every race.
 const scaleMax = reactive({ slip: 0.5, speed: 200 })
-const elevation = ref(1), camMode = ref('free')
+const elevation = ref(2), camMode = ref('free')
+const scene = ref('cars')   // the map shows the cars on the land ('cars'), or the racers' lines and dots on it ('path')
 const shift = ref(0)              // seconds added to the compare racer's times, on the charts only
 const hover = ref(null)           // { ri, tt, x, y }: racer index + exact time under the pointer on the map
 const chartT = ref(null)          // race time under the pointer on a chart, marked on the map
@@ -512,6 +520,7 @@ const fmtSpeed = kmh => `${spd(kmh)} ${speedUnit.value}`
 const HELP = computed(() => ({   // fixed HTML (rendered with v-html), <b> marks the option names; computed so the units follow the setting
   focus: 'The racer everything centers on. Their current lap is drawn in <b>red</b>, and the <b>Follow</b> and <b>Chase</b> cameras track their car.',
   compare: "A second racer to measure against. Their current lap is drawn in <b>gray</b> under the focus racer's, and both show in the charts.",
+  scene: '<b>Cars:</b> the racers as 3D cars on the track, jumps and rolls and all.\n<b>Path:</b> their lines and dots, colored by slip or speed.',
   units: 'Show speeds in <b>km/h</b> (Metric) or <b>mph</b> (Imperial).',
   camera: '<b>Free:</b> move the view yourself.\n<b>Follow:</b> keep the focus car centered.\n<b>Chase:</b> sit behind the focus car and turn with it.',
   trace: `Shade the focus and compare lines by <b>wheel slip</b> (how much the tires are sliding) or by <b>speed</b> (${speedUnit.value}).`,
@@ -689,13 +698,15 @@ async function openStored(id) {
     const row = await getRace(id)
     if (!row) throw new Error('race not found, or its driver is private')
     if (row.replay?.status !== 'stored') throw new Error('this race has no replay yet')
-    // the track's road is a nice-to-have: without it (none sent yet, or it fails to load) the replay plays as before
-    const [res, trackRoute] = await Promise.all([
+    // the track's road and land are nice-to-haves: without them (none sent yet, or they fail to load) the replay plays
+    // as before, the land guessed from the road or, with no road, none
+    const [res, trackRoute, terrain] = await Promise.all([
       fetch(row.replay.storage_url),
       getTrackRoute(row.track_variation_id).catch(() => null),
+      getTrackTerrain(row.track_variation_id).catch(() => null),
     ])
     if (!res.ok) throw new Error(`replay download failed (${res.status})`)
-    load({ ...fromStored(await res.json(), row), road: roadFromRoute(trackRoute) },`${row.driver?.display_name ?? ''} · ${new Date(row.datetime).toLocaleString()}`, Number(row.place) - 1,
+    load({ ...fromStored(await res.json(), row), road: roadFromRoute(trackRoute), terrain: terrainFromStored(terrain) },`${row.driver?.display_name ?? ''} · ${new Date(row.datetime).toLocaleString()}`, Number(row.place) - 1,
       row.results_roster || [])
   } catch (err) {
     loadMsg.value = ''
@@ -797,6 +808,7 @@ const view = () => ({
   race: race.value, t: t.value, focus: focus.value, compare: compare.value, spotlight: spotlight.value, traceMode: traceMode.value,
   scaleMax: scaleMax[traceMode.value], hiddenLines, hiddenDots, labeled, hover: hover.value, chartMarks: chartMarks.value,
   inactivePaths: paths.inactive, allLaps: paths.allLaps, highlightAll: paths.highlightAll, elevation: elevation.value, fmtSpeed, area: viewArea(),
+  scene: scene.value, dark: prefsStore.darkMode,
 })
 const onHover = (hit, x, y) => { hover.value = hit ? { ...hit, x, y } : null }
 

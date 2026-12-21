@@ -14,8 +14,13 @@ references/
 public/line-editor.html
 dist-editor.html
 
-supabase/
+# supabase/: keep the SQL and Edge Function source; skip CLI state (.temp) and local function secrets
+supabase/*
+!supabase/*.sql
+!supabase/functions/
+supabase/functions/**/.env*
 # local telemetry/replay dev tools (collector, slimmer, prototype viewer); not part of the site
 /tools/race-replay/
 /tools/telemetry/
 /tools/track-routes/
+/tools/track-terrain/

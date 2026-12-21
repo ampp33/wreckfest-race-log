@@ -2,10 +2,14 @@
 // racer, and how were they doing, at time t". Pure functions, no DOM; RaceReplayPage renders, replayMap draws.
 //
 // File: { track, samples: [{ t, racers: [{ slot, name, car, lap, position, lap_time_ms, last_lap_ms,
-//         x, y, z, speed_kmh, gear, slip: [FL, FR, RL, RR], health?, damage? }] }], resets?, road? }, one sample a second.
+//         x, y, z, speed_kmh, gear, slip: [FL, FR, RL, RR], health?, damage?, pitch?, roll?, yaw?, vy? }] }], resets?, road? },
+//         one sample a second.
 //         road: roadFromRoute()'s, the track's road for the map.
+//         terrain: terrainFromStored()'s, the land around the road, when it's known.
 //         health: 0-100; damage: per sector 0 intact .. 1+ destroyed (see fromStored); both from stored v2 on.
 //         resets: [{ slot, t, from: {x, y, z}, to: {x, y, z} }], the plugin's (stored v3 on); none, none shown.
+//         pitch (nose up +), roll (right side down +), yaw (0 along +z, 90 along +x): degrees, the car's own
+//         orientation (stored v4 on), else null. vy: vertical speed, m/s, up + (stored v5 on), else null.
 
 export const SUB = 6   // curve points per recorded sample (from one sample to the next, whatever the rate)
 
@@ -44,6 +48,7 @@ export function buildRace(data) {
     end: T.at(-1),
     racers,
     road: data.road ?? null,   // roadFromRoute()'s, when the track's route is known
+    terrain: data.terrain ?? null,   // terrainFromStored()'s, when the track's land is known
   }
   for (const racer of racers) {
     // each step (sample i to i + 1): the reset in it, if the car was put back on the road then; else driven, if
@@ -361,6 +366,12 @@ function resetCurve(out, i, a, b, reset, T) {
 // A racer at fractional time tt: position on the curve; speed, time into lap and slip linear between samples;
 // gear and lap stepped (from the sample at or before tt, so a lap starts at the line, with its timer); race position
 // stepped from the nearer sample, so a place change shows when it happened rather than up to a sample late.
+// from one angle toward another the short way round, so 179 to -179 passes 180, not 0
+const DEGREES_AROUND = 360
+const lerpDegrees = (from, to, f) => {
+  const turn = ((to - from) % DEGREES_AROUND + DEGREES_AROUND * 1.5) % DEGREES_AROUND - DEGREES_AROUND / 2
+  return from + turn * f
+}
 export function at(race, racer, tt) {
   const { T } = race
   let i = T.findIndex(x => x > tt)
@@ -381,7 +392,8 @@ export function at(race, racer, tt) {
     : { x: a.x, y: a.y, z: a.z }
   const slip = a.slip && b.slip ? a.slip.map((v, k) => v + (b.slip[k] - v) * f) : a.slip
   const position = (f < 0.5 ? a : b).position ?? a.position
-  return { ...a, ...pos, position, speed_kmh: lerp('speed_kmh'), lap_time_ms: lapTime, slip }
+  const angle = k => (a[k] == null || b[k] == null ? a[k] : lerpDegrees(a[k], b[k], f))
+  return { ...a, ...pos, position, speed_kmh: lerp('speed_kmh'), lap_time_ms: lapTime, slip, pitch: angle('pitch'), roll: angle('roll'), yaw: angle('yaw') }
 }
 
 // index of the sample nearest time tt
@@ -423,7 +435,7 @@ const DECIMETERS_PER_METER = 10
 const metersOf = ([x, y, z]) => ({ x: x / DECIMETERS_PER_METER, y: y / DECIMETERS_PER_METER, z: z / DECIMETERS_PER_METER })
 export function fromStored(file, raceRow) {
   const version = file?.version
-  if (![1, 2, 3].includes(version) ||!Array.isArray(file.t_ms) || !Array.isArray(file.racers)) {
+  if (![1, 2, 3, 4, 5].includes(version) || !Array.isArray(file.t_ms) || !Array.isArray(file.racers)) {
     throw new Error(`replay format ${version} isn't one this page can read; try reloading for a newer version of the site`)
   }
   const roster = raceRow.results_roster || []
@@ -441,6 +453,8 @@ export function fromStored(file, raceRow) {
         lap_time_ms: clock - (ends[done - 1] ?? 0), last_lap_ms: racer.laps_ms[done - 1] ?? 0,
         x: racer.x[k] / 10, y: racer.y[k] / 10, z: racer.z[k] / 10, speed_kmh: racer.kmh[k], gear: racer.gear[k], slip: racer.slip[k]?.map(v => v / 100),
         health: racer.hp?.[k] ?? null, damage: racer.dmg?.[k]?.map(v => v / 100) ?? null,
+        pitch: racer.pitch?.[k] ?? null, roll: racer.roll?.[k] ?? null, yaw: racer.yaw?.[k] ?? null,
+        vy: racer.vy?.[k] != null ? racer.vy[k] / 10 : null,
       }]
     }),
   }))
@@ -470,6 +484,35 @@ export function roadFromRoute(trackRoute) {
       left: metersOf(finish.line.slice(0, 3)),
       right: metersOf(finish.line.slice(3, 6)),
       forward: { x: finish.forward[0], z: finish.forward[1] },
+    },
+  }
+}
+
+// A variation's land (its shape in tools/extract-track-terrain.py: a square grid of heights in decimeters) ->
+// { heightAt(x, z): the land's height in meters at a point in meters, read between the four grid points around it
+// (past the grid's edge, its edge's), surfaceAt(x, z): what the land is made of at the grid point nearest, one of
+// TERRAIN_SURFACES }. null when there's none, or it's a version this page can't read.
+export const TERRAIN_SURFACES = ['land', 'asphalt', 'gravel', 'sand', 'grass', 'mud']   // by the file's digit
+export function terrainFromStored(stored) {
+  if (stored?.version !== 1 || !Array.isArray(stored.heights)) return null
+  const { columns, rows } = stored
+  const cell = stored.cell / DECIMETERS_PER_METER
+  const [originX, originZ] = stored.origin.map(dm => dm / DECIMETERS_PER_METER)
+  const heights = stored.heights.map(dm => dm / DECIMETERS_PER_METER)
+  const pointAt = (column, row) => heights[row * columns + column]
+  const surfaces = stored.surfaces ?? ''
+  return {
+    surfaceAt(x, z) {
+      const column = clamp(Math.round((x - originX) / cell), 0, columns - 1), row = clamp(Math.round((z - originZ) / cell), 0, rows - 1)
+      return TERRAIN_SURFACES[Number(surfaces[row * columns + column] ?? 0)] ?? 'land'
+    },
+    heightAt(x, z) {
+      const gridX = clamp((x - originX) / cell, 0, columns - 1), gridZ = clamp((z - originZ) / cell, 0, rows - 1)
+      const column = Math.min(Math.floor(gridX), columns - 2), row = Math.min(Math.floor(gridZ), rows - 2)
+      const acrossX = gridX - column, acrossZ = gridZ - row
+      const near = pointAt(column, row) + (pointAt(column + 1, row) - pointAt(column, row)) * acrossX
+      const far = pointAt(column, row + 1) + (pointAt(column + 1, row + 1) - pointAt(column, row + 1)) * acrossX
+      return near + (far - near) * acrossZ
     },
   }
 }

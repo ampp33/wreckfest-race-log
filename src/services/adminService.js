@@ -55,3 +55,23 @@ export async function getAllFeedback() {
   if (error) throw error
   return data ?? []
 }
+
+// { race, private, replay, columns } — see admin_get_race() in supabase/schema.sql.
+export async function adminGetRace(raceId) {
+  const { data, error } = await supabase.rpc('admin_get_race', { p_race_id: raceId })
+  if (error) throw error
+  return data
+}
+
+// Each patch holds only the columns to change; null leaves that table alone.
+// replayRaw: base64 gzipped replay JSON, replacing the replay file.
+export async function adminUpdateRace(raceId, { race = null, priv = null, replay = null, replayRaw = null }) {
+  const { error } = await supabase.rpc('admin_update_race', {
+    p_race_id: raceId,
+    p_race: race,
+    p_private: priv,
+    p_replay: replay,
+    p_replay_raw: replayRaw
+  })
+  if (error) throw error
+}
