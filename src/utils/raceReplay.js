@@ -607,6 +607,11 @@ export function terrainFromStored(stored) {
     // shares: Map(index -> Float32Array, row by row), heights: meters, row by row }, for drawing the surfaces' edges as
     // curves and lighting the land finer than its mesh
     surfaceShares: () => ({ columns, rows, cell, originX, originZ, shares: shareGrids(), heights }),
+    // surface `code`'s share (0..1) at (x, z), blended between the grid points as heightAt is; 0 where it has none
+    shareAt(code, x, z) {
+      const grid = shareGrids().get(code)
+      return grid ? between(grid, gridPlace(x, z)) : 0
+    },
     heightAt(x, z) {
       return between(heights, gridPlace(x, z))
     },

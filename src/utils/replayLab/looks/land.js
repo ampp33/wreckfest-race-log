@@ -6,7 +6,8 @@
 import * as THREE from 'three'
 import { TERRAIN_SURFACES } from '../../raceReplay.js'
 import { roadGeometry, skirtGeometry, finishLine, paintMaterial, badges, boxCarGeometry, carMeshes, carTones, eventRings, resetArcs, together } from '../labKit.js'
-import { roadRows, onSurface, lerpPoint } from '../labData.js'
+import { roadRows, onSurface, lerpPoint, SURFACE_STEP_METERS } from '../labData.js'
+import { acrossLimits, racingLine } from '../racingLine.js'
 
 const GRID_CELLS = 48                // terrain cells per side: big enough that each facet shows
 const REAL_GRID_CELLS = 160          // with the game's own land: finer, so its berms and jumps by the road show without zigzags
@@ -75,19 +76,27 @@ const HOLLOW_DARKER = 0.22           // the darkest hollow's share darker (a rid
 const WEAR_DARKER = 0.25             // a route's middle, where the tires pack the ground, this share darker
 const WEAR_FULL_ACROSS = 0.55, WEAR_NONE_ACROSS = 1.1    // the worn band: full to this share of the half-width, gone by that
 // Tire streaks (see tireStreaks): thin dark strips along each route, each its own car's line
-const STREAKS_PER_ROUTE = 80                  // old courses: years of cars
+const STREAKS_PER_ROUTE = 140                 // old courses: years of cars
 const STREAK_WIDTH_METERS = [0.3, 1.0]        // each streak's width, picked between these
 const STREAK_OPACITY = [0.07, 0.2]         // and how dark it is (black over the road at this opacity)
-const STREAK_INSIDE_PULL = 0.45               // in a full corner, the streaks move this share of the half-width to its inside...
-const STREAK_CORNER_BUNCH = 0.4               // ...and their spread across the road narrows by this share
-const RACING_SETUP_METERS = 25               // the racing line sets up this far before a corner's middle and runs out as far after...
-const RACING_OUTSIDE_SHARE = 0.6              // ...out wide by this share of the corner's inside pull
-const STREAK_SPREAD = 0.55                    // its line's share of the half-width either side of the middle, at most
+const RACING_LINE_REACH_METERS = 28           // how far along the road the racing line may stray from the middle to bend less (racingLine)
+// the share of each half of the road the racing line may use: drivers don't take the perfect line, edge to apex to
+// edge (and round a long hairpin the perfect line wraps its inside)
+const RACING_LINE_ROOM = 0.6
+const STREAK_LANE_REACH_METERS = 15          // and a streak from its own lane around it: shorter, so the streaks stay spread
+const STREAK_COMMITMENT = [0.4, 1]            // the share of the racing line's swing a streak's car takes: drivers differ
+const STREAK_EDGE_GAP_METERS = 0.75           // and none rides right along an edge
+const SOLVE_EVERY = 2                         // lines solved on every this many of the road's rows (a meter apart), for speed
+const RACING_EDGE_WINDOW_METERS = 40          // a road's edges looked for this far along it either way (acrossLimits)
+const STREAK_SPREAD = 0.7                     // its lane's share of the half-width either side of the racing line, at most
 const STREAK_DRIFT = [0.3, 1.2]               // how far its line wanders across, meters either way...
 const STREAK_DRIFT_METERS = [80, 240]         // ...over this many meters along the road
 const STREAK_GAP_METERS = [30, 120]           // it fades in and out along the road over about this many meters
 const STREAK_LIFT_METERS = 0.02               // over the road's surface (under the edge lines)
-const DIRT_STREAK_SHADE = 0.3                 // off asphalt, streaks are the surface's darkest shade times this
+// off asphalt a streak doesn't leave rubber, it packs the ground down darker and deeper in its own color: the surface
+// is multiplied by its own middle shade, scaled so that shade's strongest channel is this (brown × brown: a richer,
+// darker brown, not a gray one); streaks over one another deepen it further
+const DIRT_STREAK_STRONGEST = 0.6
 // Corners darker (see cornerness): the road's turn per meter, averaged over this many meters either way, so it
 // builds through a corner's entry, peaks in its middle and fades on its exit
 const CORNER_SMOOTH_METERS = 15
@@ -430,32 +439,22 @@ function paintFacets(geometry, colorAt) {
 // route, a soft band over its worn middle, as dark as the road there is a corner (cornerness), and STREAKS_PER_ROUTE
 // thin strips, each a car's line: from its own place across the road, wandering slowly from side to side, fading in
 // and out along it, darker in corners. Each strip is soft-edged: clear at its sides, darkest down its middle.
-const STREAK_ROW_EVERY = 3    // every nth of roadRows' lines across (a meter apart): plenty for lines this soft
-const STREAK_SMOOTH_METERS = 8   // the road the streaks follow: its edges averaged over this many meters either way
+const STREAK_SMOOTH_METERS = 12  // the road the streaks follow: its edges averaged over this many meters either way
 
 // Lines across the road ({ left, right, station }) with their kinks smoothed out: each one's middle, direction across
-// and width averaged over the lines within STREAK_SMOOTH_METERS of it along the road, so streaks placed between the
-// edges run smooth where the edges jut
+// and width averaged over the lines within STREAK_SMOOTH_METERS of it along the road (smoothAlong), so streaks placed
+// between the edges run smooth where the edges jut
 function smoothRows(rows) {
+  const smoothed = values => smoothAlong(rows, values, STREAK_SMOOTH_METERS)
   const middles = rows.map(row => lerpPoint(row.left, row.right, 0.5))
-  const across = rows.map(row => {
-    const x = row.right.x - row.left.x, z = row.right.z - row.left.z, width = Math.hypot(x, z) || 1
-    return { x: x / width, z: z / width, halfWidth: width / 2 }
-  })
-  let from = 0, to = 0
-  const sums = { x: 0, y: 0, z: 0, acrossX: 0, acrossZ: 0, halfWidth: 0 }
-  const add = (k, sign) => {
-    sums.x += sign * middles[k].x; sums.y += sign * middles[k].y; sums.z += sign * middles[k].z
-    sums.acrossX += sign * across[k].x; sums.acrossZ += sign * across[k].z; sums.halfWidth += sign * across[k].halfWidth
-  }
-  return rows.map(row => {
-    while (to < rows.length && rows[to].station <= row.station + STREAK_SMOOTH_METERS) add(to++, 1)
-    while (rows[from].station < row.station - STREAK_SMOOTH_METERS) add(from++, -1)
-    const count = to - from
-    const middle = { x: sums.x / count, y: sums.y / count, z: sums.z / count }
-    const length = Math.hypot(sums.acrossX, sums.acrossZ) || 1
-    const reach = sums.halfWidth / count
-    const offset = { x: sums.acrossX / length * reach, z: sums.acrossZ / length * reach }
+  const widths = rows.map(row => Math.hypot(row.right.x - row.left.x, row.right.z - row.left.z) || 1)
+  const [x, y, z] = ['x', 'y', 'z'].map(axis => smoothed(middles.map(middle => middle[axis])))
+  const [acrossX, acrossZ] = ['x', 'z'].map(axis => smoothed(rows.map((row, k) => (row.right[axis] - row.left[axis]) / widths[k])))
+  const halfWidths = smoothed(widths.map(width => width / 2))
+  return rows.map((row, k) => {
+    const middle = { x: x[k], y: y[k], z: z[k] }
+    const length = Math.hypot(acrossX[k], acrossZ[k]) || 1
+    const offset = { x: acrossX[k] / length * halfWidths[k], z: acrossZ[k] / length * halfWidths[k] }
     return {
       station: row.station,
       left: { x: middle.x - offset.x, y: middle.y, z: middle.z - offset.z },
@@ -467,16 +466,25 @@ function tireStreaks(ctx, surfaceShades) {
   const { lab, world } = ctx
   const lift = STREAK_LIFT_METERS * world.relief
   const positions = [], colors = [], indices = []
-  // the streaks' color by what the road is made of there: black on asphalt (rubber), else the surface's own darkest
-  // shade, darker still (packed dirt)
-  const { columns: gridColumns, rows: gridRows, cell, originX, originZ, shares } = lab.terrain.surfaceShares()
-  const streakColors = TERRAIN_SURFACES.map(surface => (surface === 'asphalt'
-    ? [0, 0, 0] : surfaceShades[surface][0].clone().multiplyScalar(DIRT_STREAK_SHADE).toArray()))
+  // the streaks' color by what the road is made of there, multiplied into the road (see the material below): black on
+  // asphalt (rubber), else the surface's own color, deepening it (packed dirt; DIRT_STREAK_STRONGEST)
+  const { shares } = lab.terrain.surfaceShares()
+  const ownTint = surface => {
+    const shade = surfaceShades[surface][1].toArray(), strongest = Math.max(...shade) || 1
+    return shade.map(channel => channel / strongest * DIRT_STREAK_STRONGEST)
+  }
+  const streakColors = TERRAIN_SURFACES.map(surface => (surface === 'asphalt' ? [0, 0, 0] : ownTint(surface)))
+  // each surface's color by its share there, blended between the land's grid points: the nearest point's main surface
+  // alone switched the color in square blocks, one per grid cell, where a streak runs from asphalt onto dirt
   const streakColorAt = ({ x, z }) => {
-    const column = clampIndex(Math.round((x - originX) / cell), gridColumns), row = clampIndex(Math.round((z - originZ) / cell), gridRows)
-    let most = -1, surface = 0
-    for (const [code, share] of shares) if (share[row * gridColumns + column] > most) { most = share[row * gridColumns + column]; surface = code }
-    return streakColors[surface] ?? streakColors[0]
+    const color = [0, 0, 0]
+    let total = 0
+    for (const code of shares.keys()) {
+      const share = lab.terrain.shareAt(code, x, z), own = streakColors[code] ?? streakColors[0]
+      total += share
+      for (let i = 0; i < 3; i++) color[i] += share * own[i]
+    }
+    return total > 0 ? color.map(channel => channel / total) : streakColors[0]
   }
   const random = seededRandom(lab.routes.length * 7919 + lab.routes[0].frames.length)
   const between = ([low, high]) => low + (high - low) * random()
@@ -498,27 +506,81 @@ function tireStreaks(ctx, surfaceShades) {
     })
   }
   for (const route of lab.routes) {
-    const rows = smoothRows(roadRows(lab, route).filter((_, k) => k % STREAK_ROW_EVERY === 0))
-    const { corner, line } = cornerness(rows)
-    // the darker band follows the cars to the inside too
-    addStrip(rows, (_, k) => [
-      { across: -WEAR_NONE_ACROSS, opacity: 0 }, { across: line[k] * STREAK_INSIDE_PULL, opacity: CORNER_DARKER * corner[k] }, { across: WEAR_NONE_ACROSS, opacity: 0 },
-    ].map(point => ({ ...point, across: Math.max(-1, Math.min(1, point.across)) })))
+    // every one of roadRows' lines (a meter apart), as the road has: sparser, the road's bumps poke through. A loop's
+    // are padded with the road either side of its join, so the smoothing sees across it and the ends meet.
+    const roadLines = roadRows(lab, route)
+    const pad = route.loop ? STREAK_SMOOTH_METERS + 2 * CORNER_SMOOTH_METERS + 3 * RACING_LINE_REACH_METERS : 0
+    const before = roadLines.slice(0, -1).filter(row => row.station > route.length - pad).map(row => ({ ...row, station: row.station - route.length }))
+    const after = roadLines.slice(1).filter(row => row.station < pad).map(row => ({ ...row, station: row.station + route.length }))
+    const rawPadded = [...before, ...roadLines, ...after]
+    const padded = smoothRows(rawPadded)
+    const unpad = list => list.slice(before.length, before.length + roadLines.length)
+    const rows = unpad(padded), corner = unpad(cornerness(padded))
+    // a loop's waves fit it a whole number of times, so a streak meets itself at the join
+    const fit = meters => (route.loop ? route.length / Math.max(1, Math.round(route.length / meters)) : meters)
+    // the road as racingLine takes it: the smoothed rows' middles and directions across, limited by the real edges
+    const halfWidths = padded.map(row => Math.hypot(row.right.x - row.left.x, row.right.z - row.left.z) / 2)
+    const points = padded.map((row, k) => ({
+      x: (row.left.x + row.right.x) / 2, z: (row.left.z + row.right.z) / 2, station: row.station,
+      acrossX: (row.right.x - row.left.x) / (2 * halfWidths[k]), acrossZ: (row.right.z - row.left.z) / (2 * halfWidths[k]),
+    }))
+    const edge = side => rawPadded.map(row => ({ x: row[side].x, z: row[side].z, station: row.station }))
+    const limits = acrossLimits(points, edge('left'), edge('right'), RACING_EDGE_WINDOW_METERS, halfWidths)
+    // a line through lanes (meters across, per padded row), keeping its middle keepOff(k) meters off the edges at row k
+    // (or on the middle of a stretch narrower than that), straying up to about `reach` meters along the road from its
+    // lanes to bend less (racingLine): meters across, per padded row
+    const lineThrough = (lanes, keepOff, reach) => {
+      const low = [], high = []
+      limits.low.forEach((edgeLow, k) => {
+        const from = edgeLow + keepOff(k), to = limits.high[k] - keepOff(k)
+        low.push(from <= to ? from : (from + to) / 2)
+        high.push(from <= to ? to : (from + to) / 2)
+      })
+      // solved on every SOLVE_EVERY-th row (and the last), for speed; the rows between on straight lines between them
+      const solved = points.map((_, k) => k).filter(k => k % SOLVE_EVERY === 0 || k === points.length - 1)
+      const pick = list => solved.map(k => list[k])
+      const coarse = racingLine(pick(points), pick(low), pick(high), pick(lanes), reach)
+      const line = new Array(points.length)
+      solved.forEach((k, j) => {
+        line[k] = coarse[j]
+        for (let m = k + 1; j + 1 < solved.length && m < solved[j + 1]; m++) {
+          const f = (m - k) / (solved[j + 1] - k)
+          line[m] = Math.min(high[m], Math.max(low[m], coarse[j] + (coarse[j + 1] - coarse[j]) * f))
+        }
+      })
+      return line
+    }
+    const shareOfWidth = meters => unpad(meters.map((across, k) => across / halfWidths[k]))   // -1..1 of each row's
+    // the road's racing line, each streak's around it
+    const racingMeters = lineThrough(points.map(() => 0), k => (1 - RACING_LINE_ROOM) * halfWidths[k], RACING_LINE_REACH_METERS)
+    const racing = shareOfWidth(racingMeters)
+    // the darker band follows the racing line: clear at the edges, darkest at its middle, with a point
+    // every SURFACE_STEP_METERS across, as the road has, so it lies on the road's bumps rather than cutting under them
+    const widest = Math.max(...rows.map(row => Math.hypot(row.right.x - row.left.x, row.right.z - row.left.z)))
+    const bandPoints = Math.max(3, Math.ceil(widest / SURFACE_STEP_METERS) + 1)
+    addStrip(rows, (_, k) => {
+      const middle = Math.max(-1, Math.min(1, racing[k])), darkest = CORNER_DARKER * corner[k]
+      return Array.from({ length: bandPoints }, (_, p) => {
+        const across = -1 + 2 * p / (bandPoints - 1)
+        const toEdge = across < middle ? middle + 1 : 1 - middle   // the band fades out linearly to the road's edge
+        return { across, opacity: toEdge > 0 ? darkest * (1 - Math.abs(across - middle) / toEdge) : darkest }
+      })
+    })
     for (let streak = 0; streak < STREAKS_PER_ROUTE; streak++) {
       const middle = (random() * 2 - 1) * STREAK_SPREAD, drift = between(STREAK_DRIFT), opacity = between(STREAK_OPACITY)
-      const driftMeters = between(STREAK_DRIFT_METERS), gapMeters = between(STREAK_GAP_METERS), widthMeters = between(STREAK_WIDTH_METERS)
+      const driftMeters = fit(between(STREAK_DRIFT_METERS)), gapMeters = fit(between(STREAK_GAP_METERS)), widthMeters = between(STREAK_WIDTH_METERS)
       const [driftPhase, gapPhase] = [random(), random()].map(phase => phase * 2 * Math.PI)
+      const commitment = between(STREAK_COMMITMENT)
+      const turn = (station, meters) => 2 * Math.PI * station / meters   // a row's place in a wave this long
+      // its lane: its own place off its share of the racing line, wandering slowly meters either way (a share of the
+      // width would swing far on a wide road), smoothed and kept STREAK_EDGE_GAP_METERS off the edges
+      const lanes = points.map((point, k) => commitment * racingMeters[k] + middle * halfWidths[k] + drift * Math.sin(turn(point.station, driftMeters) + driftPhase))
+      const line = shareOfWidth(lineThrough(lanes, () => widthMeters / 2 + STREAK_EDGE_GAP_METERS, STREAK_LANE_REACH_METERS))
       addStrip(rows, (row, k) => {
-        const turn = meters => 2 * Math.PI * row.station / meters   // this row's place in a wave this long
         const halfWidth = Math.hypot(row.right.x - row.left.x, row.right.z - row.left.z) / 2
-        // a slow wander, meters either way (a share of the width would swing far on a wide road)
-        const wander = middle + drift * Math.sin(turn(driftMeters) + driftPhase) / halfWidth
-        // in a corner the cars bunch up and cut to its inside
-        const across = wander * (1 - STREAK_CORNER_BUNCH * corner[k]) + line[k] * STREAK_INSIDE_PULL
-        const showing = THREE.MathUtils.smoothstep(0.5 + 0.5 * Math.sin(turn(gapMeters) + gapPhase), 0.25, 0.6)
+        const showing = THREE.MathUtils.smoothstep(0.5 + 0.5 * Math.sin(turn(row.station, gapMeters) + gapPhase), 0.25, 0.6)
         const darkest = opacity * showing * (1 + CORNER_STREAKS_DARKER * corner[k])
-        const side = widthMeters / 2 / halfWidth
-        const at = Math.max(-1 + side, Math.min(1 - side, across))
+        const side = widthMeters / 2 / halfWidth, at = line[k]   // the line keeps the streak on the road (lineThrough)
         return [{ across: at - side, opacity: 0 }, { across: at, opacity: darkest }, { across: at + side, opacity: 0 }]
       })
     }
@@ -527,44 +589,55 @@ function tireStreaks(ctx, surfaceShades) {
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 4))
   geometry.setIndex(indices)
-  return new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, ...ROAD_ON_TOP }))
+  // Multiplied into what's under it rather than laid over it: the road below is lit (a low sun can make a dirt road as
+  // dark as a streak's own color, and a streak laid over it then barely showed), so each streak darkens it by its share,
+  // tinted by its color, however it's lit: road × (1 - opacity + opacity × color). Black (asphalt) is as before.
+  return new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+    vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, ...ROAD_ON_TOP,
+    premultipliedAlpha: true,   // the shader's color × opacity, for the factors below
+    blending: THREE.CustomBlending, blendEquation: THREE.AddEquation,
+    blendSrc: THREE.DstColorFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,   // the canvas's own alpha untouched
+  }))
 }
 
-// The road's corners at each of its lines across (rows: { left, right, station }), all averaged over
-// CORNER_SMOOTH_METERS either way. -> { corner: how much of a corner it is, 0..1: its turn per meter (how fast the
-// line across swings round) as a share of CORNER_FULL_DEGREES_PER_METER; inside: that, signed by the corner's inside
-// (-1 left .. 1 right): the side whose edge runs shorter; line: the racing line's place across the road, -1..1 }
+// How much of a corner the road is at each of its lines across (rows: { left, right, station }), 0..1: its turn per
+// meter (how fast the line across swings round), averaged over CORNER_SMOOTH_METERS either way, as a share of
+// CORNER_FULL_DEGREES_PER_METER; smoothed again as far, since it tops out at a full corner and would else jump there.
 function cornerness(rows) {
   const flat = (p, q) => Math.hypot(q.x - p.x, q.z - p.z)
   // Over a stretch of road the outer edge runs longer than the inner by the road's width times the angle it turns
-  // through, so the edges' difference is the turn, signed by the side, and jitter in the edges cancels out (where
-  // summing each step's own swing, either way, would add it up and see corners on every straight).
+  // through, so the edges' difference is the turn, and jitter in the edges cancels out (where summing each step's own
+  // swing, either way, would add it up and see corners on every straight).
   const leftLonger = rows.map((row, k) => (k === 0 ? 0 : flat(rows[k - 1].left, row.left) - flat(rows[k - 1].right, row.right)))
   const width = rows.map(row => flat(row.left, row.right))
   let from = 0, to = 0, longer = 0, widths = 0
-  const corner = [], inside = []
+  const corner = []
   for (const row of rows) {
     while (to < rows.length && rows[to].station <= row.station + CORNER_SMOOTH_METERS) { longer += leftLonger[to]; widths += width[to]; to++ }
     while (rows[from].station < row.station - CORNER_SMOOTH_METERS) { longer -= leftLonger[from]; widths -= width[from]; from++ }
     const meters = Math.max(rows[to - 1].station - rows[from].station, 1)
     const turnDegrees = THREE.MathUtils.radToDeg(longer / (widths / (to - from)))
-    // + the left edge longer: the right is the inside
-    const signed = THREE.MathUtils.clamp(turnDegrees / meters / CORNER_FULL_DEGREES_PER_METER, -1, 1)
-    corner.push(Math.abs(signed))
-    inside.push(signed)
+    corner.push(Math.min(1, Math.abs(turnDegrees) / meters / CORNER_FULL_DEGREES_PER_METER))
   }
-  // the racing line: wide before a corner, in at its middle, wide after: here's inside less a share of the inside
-  // RACING_SETUP_METERS ahead (turning in from the outside) and as far behind (running out to it)
-  const insideAt = station => {
-    let low = 0, high = rows.length - 1
-    while (low < high) { const middle = (low + high) >> 1; if (rows[middle].station < station) low = middle + 1; else high = middle }
-    return inside[low]
-  }
-  // only as far as the road there turns harder than here: through a long sweeper the line stays in
-  const harder = (there, here) => Math.sign(there) * Math.max(0, Math.abs(there) - Math.abs(here))
-  const line = rows.map((row, k) => THREE.MathUtils.clamp(inside[k] - RACING_OUTSIDE_SHARE
-    * (harder(insideAt(row.station + RACING_SETUP_METERS), inside[k]) + harder(insideAt(row.station - RACING_SETUP_METERS), inside[k])), -1, 1))
-  return { corner, inside, line }
+  return smoothAlong(rows, corner, CORNER_SMOOTH_METERS)
+}
+
+// values (one per row, rows in station order) averaged over `meters` either way along the road, each counting less
+// the farther it is and nothing at the window's edge, so the average has no jumps where rows come in or leave
+function smoothAlong(rows, values, meters) {
+  let from = 0, to = 0
+  return rows.map(row => {
+    while (to < rows.length && rows[to].station <= row.station + meters) to++
+    while (rows[from].station < row.station - meters) from++
+    let total = 0, weights = 0
+    for (let k = from; k < to; k++) {
+      const weight = 1 - Math.abs(rows[k].station - row.station) / meters   // 1 for the row itself
+      total += weight * values[k]
+      weights += weight
+    }
+    return total / weights
+  })
 }
 
 // a repeatable 0..1 random number generator (mulberry32), so the streaks are the same every build
