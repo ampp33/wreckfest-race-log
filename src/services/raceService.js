@@ -159,16 +159,17 @@ export async function getTrackRoute(variationId) {
   return data?.route ?? null
 }
 
-// A variation's land around its road (see tools/extract-track-terrain.py), or null when it has none. Kept apart from
-// getTrackRoute: it's a few hundred KB, fetched only by the replay.
-export async function getTrackTerrain(variationId) {
+// A variation's land around its road (see tools/extract-track-terrain.py) and its track's colors for it
+// (tracks.palette: surface -> hex): { terrain, palette }, each null when there's none. Kept apart from getTrackRoute:
+// the land is a few hundred KB, fetched only by the replay.
+export async function getTrackLand(variationId) {
   const { data, error } = await supabase
     .from('track_variations')
-    .select('terrain')
+    .select('terrain, track:tracks(palette)')
     .eq('id', variationId)
     .maybeSingle()
   if (error) throw error
-  return data?.terrain ?? null
+  return { terrain: data?.terrain ?? null, palette: data?.track?.palette ?? null }
 }
 
 // The lap splits and results roster a `light` list fetch left out.

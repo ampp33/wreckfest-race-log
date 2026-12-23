@@ -7,7 +7,7 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { SUB } from '../raceReplay.js'
-import { roadPoint, roadRows, onSurface, SURFACE_STEP_METERS, groundAt, denseTime, denseIndexAt, lerpPoint } from './labData.js'
+import { roadPoint, roadRows, insideRoad, onSurface, SURFACE_STEP_METERS, groundAt, denseTime, denseIndexAt, lerp, lerpPoint } from './labData.js'
 
 const PAINT_LIFT_METERS = 0.05       // how far paint (finish line, trails, marks) sits over the road's surface
 const CHECKER_METERS = 1.5           // one square of the start/finish line
@@ -21,6 +21,7 @@ const GAIN_FLASH_SECONDS = 2         // how long a place-gained mark shows over 
 const RESET_SHOW_SECONDS = 4         // how long a reset's arc stays drawn
 const RESET_ARC_POINTS = 24
 const RESET_ARC_RISE = 0.3           // the arc's height as a share of the distance moved
+const CLIP_HALVINGS = 10            // where a clipped strip ends: found to 1/1024 of the gap between two rows
 export const CAR_LENGTH_METERS = 4.4
 export const CAR_WIDTH_METERS = 1.9
 
@@ -40,25 +41,55 @@ function geometryOf(positions, uvs, indices) {
 // a route's frames in drawing order: a loop's first frame again at the end, to close it
 export const closedFrames = route => (route.loop ? [...route.frames, route.frames[0]] : route.frames)
 
+const lerpRow = (a, b, f) => ({ left: lerpPoint(a.left, b.left, f), right: lerpPoint(a.right, b.right, f), station: lerp(a.station, b.station, f) })
+
+// Rows each marked inside (isInside(row)) or not, with a row added exactly where they go from one to the other (found
+// by halving the gap CLIP_HALVINGS times), itself not inside: a strip drawn only between rows that aren't inside
+// then ends right at the change.
+function clipRows(rows, isInside) {
+  const out = []
+  rows.forEach((row, k) => {
+    const inside = isInside(row)
+    const before = out.at(-1)
+    if (before && before.inside !== inside) {
+      let low = 0, high = 1   // the change lies between these fractions of the way from the row before to this one
+      for (let halving = 0; halving < CLIP_HALVINGS; halving++) {
+        const middle = (low + high) / 2
+        if (isInside(lerpRow(rows[k - 1], row, middle)) === before.inside) low = middle
+        else high = middle
+      }
+      out.push({ ...lerpRow(rows[k - 1], row, (low + high) / 2), inside: false })
+    }
+    out.push({ ...row, inside })
+  })
+  return out
+}
+
 // The road's surface between two fractions across it (-1 left edge .. 1 right edge), `lift` scene meters above it:
 // the whole road by default, a kerb or center strip with a narrower range. uv: x across the strip, y along the route.
 // With the land known the road is a grid, columns at most SURFACE_STEP_METERS apart across, every point at the land's
 // height (the game's own surface); else one strip, straight across.
-export function roadGeometry(ctx, { from = -1, to = 1, lift = 0 } = {}) {
+// clipMargin (meters): leave out the stretches whose middle lies this far inside another route's road, so where routes
+// meet or overlap, a strip along one's edge stops on the other's instead of running across it.
+export function roadGeometry(ctx, { from = -1, to = 1, lift = 0, clipMargin = null } = {}) {
   const { lab, world } = ctx
   const positions = [], uvs = [], indices = []
+  const middleFraction = (from + to + 2) / 4
   for (const route of lab.routes) {
     const firstVertex = positions.length / 3
     const widest = Math.max(...route.frames.map(frame => frame.halfWidth * (to - from)))
     const columns = lab.terrain ? Math.max(1, Math.ceil(widest / SURFACE_STEP_METERS)) : 1
-    roadRows(lab, route).forEach((line, row) => {
+    const others = lab.routes.filter(other => other !== route)
+    const insideOthers = line => others.some(other => insideRoad(other, lerpPoint(line.left, line.right, middleFraction), clipMargin))
+    const rows = clipMargin == null ? roadRows(lab, route) : clipRows(roadRows(lab, route), insideOthers)
+    rows.forEach((line, row) => {
       for (let column = 0; column <= columns; column++) {
         const across = column / columns
         const point = world.point(onSurface(lab, lerpPoint(line.left, line.right, (from + (to - from) * across + 1) / 2)))
         positions.push(point.x, point.y + lift, point.z)
         uvs.push(across, line.station / route.length)
       }
-      if (row === 0) return
+      if (row === 0 || line.inside || rows[row - 1].inside) return
       for (let column = 0; column < columns; column++) {
         const before = firstVertex + (row - 1) * (columns + 1) + column, here = before + columns + 1
         indices.push(before, before + 1, here, before + 1, here + 1, here)

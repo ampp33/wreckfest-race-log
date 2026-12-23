@@ -368,7 +368,7 @@ import { classLetterColor } from '../utils/piInfo.js'
 import { formatAssists } from '../utils/assistsFormat.js'
 import { useRoute, useRouter } from 'vue-router'
 import { buildRace, fromStored, roadFromRoute, terrainFromStored, at, lapCrossings, lapStart, maxSlip, driftOf, fmtDrift, driftArrow, fmtT, fmtT2, fmtMs, gearTxt, carTxt, clamp } from '../utils/raceReplay.js'
-import { getRace, getTrackRoute, getTrackTerrain } from '../services/raceService.js'
+import { getRace, getTrackRoute, getTrackLand } from '../services/raceService.js'
 import { createReplayMap } from '../utils/replayMap.js'
 import { prefsStore } from '../stores/prefsStore.js'
 import { formatMsToTime } from '../utils/timeFormat.js'
@@ -753,13 +753,13 @@ async function openStored(id) {
     if (row.replay?.status !== 'stored') throw new Error('this race has no replay yet')
     // the track's road and land are nice-to-haves: without them (none sent yet, or they fail to load) the replay plays
     // as before, the land guessed from the road or, with no road, none
-    const [res, trackRoute, terrain] = await Promise.all([
+    const [res, trackRoute, { terrain, palette }] = await Promise.all([
       fetch(row.replay.storage_url),
       getTrackRoute(row.track_variation_id).catch(() => null),
-      getTrackTerrain(row.track_variation_id).catch(() => null),
+      getTrackLand(row.track_variation_id).catch(() => ({})),
     ])
     if (!res.ok) throw new Error(`replay download failed (${res.status})`)
-    load({ ...fromStored(await res.json(), row), road: roadFromRoute(trackRoute), terrain: terrainFromStored(terrain) },`${row.driver?.display_name ?? ''} · ${new Date(row.datetime).toLocaleString()}`, Number(row.place) - 1,
+    load({ ...fromStored(await res.json(), row), road: roadFromRoute(trackRoute), terrain: terrainFromStored(terrain), palette },`${row.driver?.display_name ?? ''} · ${new Date(row.datetime).toLocaleString()}`, Number(row.place) - 1,
       row.results_roster || [])
   } catch (err) {
     loadMsg.value = ''

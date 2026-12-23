@@ -59,6 +59,7 @@ export function buildRace(data) {
     racers,
     road: data.road ?? null,   // roadFromRoute()'s, when the track's route is known
     terrain: data.terrain ?? null,   // terrainFromStored()'s, when the track's land is known
+    palette: data.palette ?? null,   // the track's land colors (tracks.palette), when it has its own
   }
   for (const racer of racers) {
     // each step (sample i to i + 1): the reset in it, if the car was put back on the road then; else driven, if
@@ -512,6 +513,9 @@ export function roadFromRoute(trackRoute) {
 // TERRAIN_SURFACES, surfaceShares(): each surface's share around each grid point, to round off the grid's square
 // steps (see below) }. null when there's none, or it's a version this page can't read.
 export const TERRAIN_SURFACES = ['land', 'asphalt', 'gravel', 'sand', 'grass', 'mud']   // by the file's digit
+const EDGE_REACH = 2                      // the extractor's: points this near another surface have edgeDistances
+const DISTANCE_DIGIT_BASE = 36            // an edgeDistances distance: two characters, 0-9 then a-z...
+const DISTANCE_STEPS = 36 * 36 - 1        // ...0..1295 across its range
 export function terrainFromStored(stored) {
   if (stored?.version !== 1 || !Array.isArray(stored.heights)) return null
   const { columns, rows } = stored
@@ -520,18 +524,55 @@ export function terrainFromStored(stored) {
   const heights = stored.heights.map(dm => dm / DECIMETERS_PER_METER)
   const surfaces = stored.surfaces ?? ''
   const codeAt = (column, row) => Number(surfaces[row * columns + column] ?? 0)
-  // Each surface's share of the grid points within one cell of each point (a 3×3 average), made on first use: read
-  // between grid points and compared, the surface with the biggest share there has curved edges, not the grid's
-  // squares.
+  // the surfaces within EDGE_REACH points of a point each way, sorted (as tools/extract-track-terrain.py's near_edges)
+  const codesAround = (column, row) => {
+    const codes = new Set()
+    for (let nearRow = Math.max(0, row - EDGE_REACH); nearRow <= Math.min(rows - 1, row + EDGE_REACH); nearRow++) {
+      for (let nearColumn = Math.max(0, column - EDGE_REACH); nearColumn <= Math.min(columns - 1, column + EDGE_REACH); nearColumn++) {
+        codes.add(codeAt(nearColumn, nearRow))
+      }
+    }
+    return [...codes].sort((a, b) => a - b)
+  }
+  // edgeDistances (see the extractor) into the shares: points near an edge, one share per surface around; every other
+  // point all its own surface. false, and the shares half made, when it doesn't fit the grid.
+  const readEdgeDistances = (text, shareOf) => {
+    let next = 0   // where the next distance starts in text
+    for (let row = 0; row < rows; row++) {
+      for (let column = 0; column < columns; column++) {
+        const here = row * columns + column, codes = codesAround(column, row)
+        if (codes.length === 1) {
+          shareOf(codes[0])[here] = 1
+          continue
+        }
+        for (const code of codes) {
+          if (next + 2 > text.length) return false
+          const step = parseInt(text.slice(next, next + 2), DISTANCE_DIGIT_BASE)
+          if (Number.isNaN(step)) return false
+          shareOf(code)[here] = 1 - step / DISTANCE_STEPS   // -range (inside) -> 1, the edge -> 1/2, +range -> 0
+          next += 2
+        }
+      }
+    }
+    return next === text.length
+  }
+  // Each surface's share around each point, made on first use: read between grid points and compared, the surface
+  // with the biggest share there has curved edges, not the grid's squares. From the file's edgeDistances where it
+  // has them: near an edge a share falls evenly with the distance into the surface, from 1 inside to 0 out, 1/2 on
+  // the edge, so the reader's B-spline (which keeps an even slope even) draws a straight edge straight. Else the grid
+  // points within one cell (a 3×3 average), which rounds a straight edge into waves a few cells long.
   let shares = null
   const shareGrids = () => {
     if (shares) return shares
     shares = new Map()
+    const shareOf = code => shares.get(code) ?? shares.set(code, new Float32Array(columns * rows)).get(code)
     for (let row = 0; row < rows; row++) {
-      for (let column = 0; column < columns; column++) {
-        const code = codeAt(column, row)
-        if (!shares.has(code)) shares.set(code, new Float32Array(columns * rows))
-      }
+      for (let column = 0; column < columns; column++) shareOf(codeAt(column, row))
+    }
+    if (stored.edgeDistances && readEdgeDistances(stored.edgeDistances, shareOf)) return shares
+    shares = new Map()
+    for (let row = 0; row < rows; row++) {
+      for (let column = 0; column < columns; column++) shareOf(codeAt(column, row))
     }
     for (const [code, share] of shares) {
       for (let row = 0; row < rows; row++) {
@@ -563,8 +604,9 @@ export function terrainFromStored(stored) {
   }
   return {
     // the grid and each surface's shares (by TERRAIN_SURFACES index): { columns, rows, cell, originX, originZ,
-    // shares: Map(index -> Float32Array, row by row) }, for drawing the surfaces' edges as curves
-    surfaceShares: () => ({ columns, rows, cell, originX, originZ, shares: shareGrids() }),
+    // shares: Map(index -> Float32Array, row by row), heights: meters, row by row }, for drawing the surfaces' edges as
+    // curves and lighting the land finer than its mesh
+    surfaceShares: () => ({ columns, rows, cell, originX, originZ, shares: shareGrids(), heights }),
     heightAt(x, z) {
       return between(heights, gridPlace(x, z))
     },

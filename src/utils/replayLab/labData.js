@@ -113,6 +113,14 @@ function locateOnRoute(route, x, z, levelY, nearIndex) {
   }
 }
 
+// Whether `point` lies on the route's road, at least `margin` meters in from its edges (and on its level, where roads cross).
+export function insideRoad(route, point, margin = 0) {
+  const spot = locateOnRoute(route, point.x, point.z, point.y)
+  if (!spot) return false
+  const pastEnds = !route.loop && (spot.station < 0 || spot.station > route.length)
+  return !pastEnds && Math.abs(spot.across) < spot.halfWidth - margin
+}
+
 // A point on a route's surface: `station` meters along it, `acrossFraction` from -1 (left edge) to 1 (right edge).
 export function roadPoint(route, station, acrossFraction) {
   const { frames, length, loop } = route

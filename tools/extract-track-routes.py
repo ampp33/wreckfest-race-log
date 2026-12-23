@@ -36,7 +36,8 @@ minimap_settings.mise), and so which this saves:
     from the grid onto the track (Clayridge's Main Circuit loop, from sector 19)
   - no other route the AI never drives (AI drive probability 0)
   - every other route whole
-(Not done: the game also hides a branch that the normal start grid sits on; no layout seen needs it.)
+  - none of the routes in MINIMAP_HIDDEN_ROUTES, the ones these rules keep that the game's minimap doesn't draw (the
+    game also hides the branch the normal start grid sits on, which covers some of them)
 These are Bugbear's compressed format: u32 version, 4-char tag, u32, u32 first chunk length, [u32], then LZ4
 blocks (each later one after a u32 length) that may refer back into earlier output.
 
@@ -74,6 +75,51 @@ START_POSITION = slice(12, 15)   # the matrix's last row
 ROUTE_SETTING_WORDS = {6: 4, 7: 5}   # trou version -> u32/f32 fields before each route's tszo chunk
 DECIMETERS_PER_METER = 10
 ROUTE_FORMAT_VERSION = 1
+# AI routes (by index in the level's airt chunk) the game's minimap doesn't draw but minimap_routes' rules keep: found by
+# comparing every layout's routes with its minimap on https://wreckfest.fandom.com/wiki/Tracks (2026-12-22). Mostly
+# lanes alongside the lap (an alternate line, a start lane) and stems off it; a rule from the decompiled builder
+# (FUN_1402cace0 hides the branch the normal start grid's first slot is on) explains many but not all of them.
+# Time Trial layouts have no minimap there: they follow their race layout.
+MINIMAP_HIDDEN_ROUTES = {
+    ("Big Valley Speedway", "Figure 8"): {1},
+    ("Bloomfield Speedway", "Dirt Oval"): {1},
+    ("Bloomfield Speedway", "Figure 8"): {2},
+    ("Boulder Bank Circuit", "Main Route Reverse"): {1},
+    ("Boulder Bank Circuit", "Main Route"): {1},
+    ("Boulder Bank Circuit", "Short Route Reverse"): {1},
+    ("Boulder Bank Circuit", "Short Route"): {1},
+    ("Boulder Bank Circuit", "Time Trial Circuit"): {1},
+    ("Clayridge Circuit", "Main Circuit Reverse"): {1},
+    ("Clayridge Circuit", "Main Circuit"): {2},
+    ("Espedalen Raceway", "Main Circuit Reverse"): {1},
+    ("Espedalen Raceway", "Main Circuit"): {1},
+    ("Espedalen Raceway", "Short Circuit Reverse"): {1},
+    ("Espedalen Raceway", "Short Circuit"): {1},
+    ("FinnCross Circuit", "Main Circuit"): {1},
+    ("Fire Rock Raceway", "Main Circuit Reverse"): {1},
+    ("Fire Rock Raceway", "Main Circuit"): {1},
+    ("Fire Rock Raceway", "Short Circuit Reverse"): {1},
+    ("Fire Rock Raceway", "Short Circuit"): {1},
+    ("Fire Rock Raceway", "Time Trial Circuit"): {1},
+    ("Firwood Motocenter", "Main Circuit"): {1},
+    ("Firwood Motocenter", "Rally Circuit"): {1},
+    ("Firwood Motocenter", "Short Circuit"): {1},
+    ("Kingston Raceway", "Figure 8"): {1},
+    ("Maasten MotoCenter", "Main Circuit Reverse"): {1},
+    ("Maasten MotoCenter", "Main Circuit"): {2, 3},
+    ("Rattlesnake Racepark", "Main Circuit Reverse"): {1},
+    ("Rattlesnake Racepark", "Main Circuit"): {1},
+    ("Rockfield Roughspot", "Dirt Oval"): {1},
+    ("Rockfield Roughspot", "Wasteland Oval"): {1},
+    ("Rosenheim Raceway", "Main Circuit Reverse"): {1},
+    ("Rosenheim Raceway", "Main Circuit"): {2},
+    ("Sandstone Raceway", "Alt Route Reverse"): {2},
+    ("Sandstone Raceway", "Alt Route"): {2},
+    ("Sandstone Raceway", "Main Route Reverse"): {1},
+    ("Sandstone Raceway", "Main Route"): {1},
+    ("Sandstone Raceway", "Short Route Reverse"): {1},
+    ("Sandstone Raceway", "Short Route"): {1},
+}
 
 
 # ---------------------------------------------------------------- Bugbear's compressed files
@@ -366,7 +412,8 @@ def dm(meters):
     return round(meters * DECIMETERS_PER_METER)
 
 
-def level_route(game, folder):
+def level_route(game, folder, hidden=frozenset()):
+    """hidden: AI route indexes left out (see MINIMAP_HIDDEN_ROUTES)"""
     level = folder.rstrip("/").rsplit("/", 1)[1]
     path = os.path.join(game, folder, level + ".scne")
     if not os.path.exists(path):
@@ -380,7 +427,7 @@ def level_route(game, folder):
     shaped = []
     for k, route in enumerate(routes):
         first = 0 if k == 0 else drawn_from[k]   # the main route always stays whole: the finish line is found on it
-        if first is None or first >= len(route["sectors"]) - 1:
+        if first is None or first >= len(route["sectors"]) - 1 or k in hidden:
             continue
         sectors = route["sectors"][first:]
         safe_left, safe_right = edges(sectors, 0)
@@ -410,7 +457,7 @@ def main(game):
         if (track, variation) in seen:
             continue
         seen.add((track, variation))
-        route = level_route(game, folder)
+        route = level_route(game, folder, MINIMAP_HIDDEN_ROUTES.get((track, variation), frozenset()))
         if route is None:
             skipped.append(f"{track} / {variation}")
             continue

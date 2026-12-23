@@ -29,7 +29,7 @@
         </label>
         <button type="button" :class="{ on: follow }" title="Keep the focus racer in the middle (F)" @click="follow = !follow">Follow</button>
         <span class="angles" :title="hasAngles ? 'Draw cars with their recorded angle; off, it is guessed from the ground and their movement' : 'This replay has no recorded angles (plugin v4 on)'">
-          <button v-for="angle in ANGLES" :key="angle" type="button" :class="{ on: hasAngles && angles[angle] }" :disabled="!hasAngles" @click="angles[angle] = !angles[angle]">{{ angle }}</button>
+          <button v-for="angle in ANGLES" :key="angle" type="button" :class="{ on: recordedAngles[angle] && angles[angle] }" :disabled="!recordedAngles[angle]" @click="angles[angle] = !angles[angle]">{{ angle }}</button>
         </span>
         <button type="button" title="Whole track in view" @click="stage?.home()">Reset view</button>
         <button type="button" title="Whole track from low down, where hills show most" @click="stage?.home(LOW_VIEW_DEGREES)">Low view</button>
@@ -82,7 +82,7 @@
 <script setup>
 import { ref, shallowRef, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getRace, getTrackRoute, getTrackTerrain } from '../services/raceService.js'
+import { getRace, getTrackRoute, getTrackLand } from '../services/raceService.js'
 import { prefsStore } from '../stores/prefsStore.js'
 import { buildRace, fromStored, roadFromRoute, terrainFromStored, fmtT, fmtT2, clamp } from '../utils/raceReplay.js'
 import { buildLab, carState, gapTo } from '../utils/replayLab/labData.js'
@@ -105,7 +105,10 @@ const LOW_VIEW_DEGREES = 18     // the Low view button's camera angle above the 
 const route = useRoute(), router = useRouter()
 const root = ref(null), host = ref(null)
 const lab = shallowRef(null)    // buildLab()'s; shallow: thousands of samples don't need to be reactive
-const hasAngles = computed(() => !!lab.value?.racers.some(racer => racer.rows.some(row => row?.yaw != null)))
+// which angles the replay recorded: v4 has yaw only, v5 on all three
+const recordedAngles = computed(() => Object.fromEntries(['pitch', 'roll', 'yaw'].map(angle =>
+  [angle, !!lab.value?.racers.some(racer => racer.rows.some(row => row?.[angle] != null))])))
+const hasAngles = computed(() => recordedAngles.value.yaw)
 const message = ref('')
 const playing = ref(true), rate = ref(1), follow = ref(false), relief = ref(2)
 const ANGLES = ['pitch', 'roll', 'yaw']
@@ -130,9 +133,9 @@ async function open(id) {
       const row = await getRace(id)
       if (!row) throw new Error('race not found, or its driver is private')
       if (row.replay?.status !== 'stored') throw new Error('this race has no replay yet')
-      const [response, trackRoute, terrain] = await Promise.all([fetch(row.replay.storage_url), getTrackRoute(row.track_variation_id), getTrackTerrain(row.track_variation_id).catch(() => null)])
+      const [response, trackRoute, { terrain, palette }] = await Promise.all([fetch(row.replay.storage_url), getTrackRoute(row.track_variation_id), getTrackLand(row.track_variation_id).catch(() => ({}))])
       if (!response.ok) throw new Error(`replay download failed (${response.status})`)
-      const race = buildRace({ ...fromStored(await response.json(), row), road: roadFromRoute(trackRoute), terrain: terrainFromStored(terrain) })
+      const race = buildRace({ ...fromStored(await response.json(), row), road: roadFromRoute(trackRoute), terrain: terrainFromStored(terrain), palette })
       if (!race.road) throw new Error("this track's route hasn't been loaded")
       opened.set(id, { lab: buildLab(race, row.lap_count), focusSlot: Number(row.place) - 1 })
     }

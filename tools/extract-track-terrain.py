@@ -36,7 +36,11 @@ Saved shape (version 1), in decimeters in the game's coordinates, like the repla
   {"version": 1, "origin": [x, z], "cell": c, "columns": n, "rows": m, "heights": [h, ...], "surfaces": "0012..."}
 heights: the land's height at origin + (column * cell, row * cell), row by row (row 0 first, each row's columns in
 order). surfaces: what the land is there, one digit per point in the same order (SURFACE_CODES: 0 plain land or
-unknown, 1 asphalt, 2 gravel, 3 sand, 4 grass, 5 mud), from the material's surface tag. The grid is a square on the
+unknown, 1 asphalt, 2 gravel, 3 sand, 4 grass, 5 mud), from the material's surface tag. edgeDistances (optional, older
+files lack it), so the reader can draw an edge where it is between grid points, straight where it's straight: for each
+point with another surface within EDGE_REACH points each way (a 5 x 5 square), in grid order, and for each surface in
+that square, in code order, two base-36 characters (0-9 then a-z): n, 0..1295, for the point's signed distance to
+that surface's edge, (n / 1295 * 2 - 1) * EDGE_RANGE_CELLS cells, < 0 inside it. The grid is a square on the
 roads' middle reaching AREA_RADII road radii each way (the radius: half the diagonal of every AI route's extent, branches
 included, so it covers the replay viewer's land, which is drawn around the routes it shows).
 """
@@ -80,6 +84,13 @@ NEAR, FAR = 2, 1             # a land kind's rank: a nearer kind always wins ove
 PLAIN_LAND = 0
 SURFACE_CODES = {"asphalt": 1, "gravel": 2, "graveldark": 2, "gravelredclay": 2, "offroadsand": 3,
                  "offroadfoliage": 4, "mud": 5}
+ASPHALT = SURFACE_CODES["asphalt"]
+EDGE_REACH = 2               # points with another surface this many points away (the reader's B-spline's reach) get
+                             # their distances to the edges saved
+EDGE_RANGE_CELLS = 2.5       # distances saved between -this and this many cells (EDGE_REACH points diagonally away, ~2.8,
+                             # weigh next to nothing in the B-spline)
+DISTANCE_DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"   # a distance: two of these, 0..1295 across the range
+BISECT_STEPS = 12            # halvings of a grid side to find where an edge crosses it (a 3 m side: under 1 mm)
 
 AREA_RADII = 1.3             # the grid reaches this many road radii from the road's middle (the lab's Land: 1.25)
 GRID_POINTS = 385            # points per side at most (fine enough for jumps' lips: Dirt Devil's rise 1 m in 4 m) ...
@@ -199,33 +210,208 @@ def grid_area(sectors):
     return on_decimeter(middle_x - reach), on_decimeter(middle_z - reach), cell, points
 
 
+def height_in(triangle, det, x, z):
+    """the triangle's height over (x, z), None when (x, z) is outside it seen from above. det: its determinant
+    seen from above (the barycentric weights' denominator)"""
+    a, b, c = triangle
+    weight_a = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / det
+    weight_b = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / det
+    weight_c = 1 - weight_a - weight_b
+    if weight_a < 0 or weight_b < 0 or weight_c < 0:
+        return None
+    return weight_a * a[1] + weight_b * b[1] + weight_c * c[1]
+
+
+def flat_det(triangle):
+    """the triangle's determinant seen from above, None for an upright one (no area from above)"""
+    a, b, c = triangle
+    det = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2])
+    return None if abs(det) < 1e-9 else det
+
+
+def grid_span(triangle, origin_x, origin_z, cell, points, margin=0.0):
+    """(columns, rows): the ranges of grid points within `margin` meters of the triangle's extent"""
+    xs, zs = [corner[0] for corner in triangle], [corner[2] for corner in triangle]
+    columns = range(max(0, math.ceil((min(xs) - margin - origin_x) / cell)),
+                    min(points - 1, math.floor((max(xs) + margin - origin_x) / cell)) + 1)
+    rows = range(max(0, math.ceil((min(zs) - margin - origin_z) / cell)),
+                 min(points - 1, math.floor((max(zs) + margin - origin_z) / cell)) + 1)
+    return columns, rows
+
+
 def rasterize(land, origin_x, origin_z, cell, points):
     """(heights, surfaces): the topmost height of the nearest kind of land at each grid point, None where there's none,
     and that land's surface code (PLAIN_LAND where there's none)"""
     best = [None] * (points * points)   # (kind, height, surface)
-    for (kind, surface), (a, b, c) in land:
-        # barycentric weights of a grid point: determinant of the triangle seen from above
-        det = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2])
-        if abs(det) < 1e-9:
-            continue   # an upright triangle: no area seen from above
-        first_column = max(0, math.ceil((min(a[0], b[0], c[0]) - origin_x) / cell))
-        last_column = min(points - 1, math.floor((max(a[0], b[0], c[0]) - origin_x) / cell))
-        first_row = max(0, math.ceil((min(a[2], b[2], c[2]) - origin_z) / cell))
-        last_row = min(points - 1, math.floor((max(a[2], b[2], c[2]) - origin_z) / cell))
-        for row in range(first_row, last_row + 1):
+    for (kind, surface), triangle in land:
+        det = flat_det(triangle)
+        if det is None:
+            continue
+        columns, rows = grid_span(triangle, origin_x, origin_z, cell, points)
+        for row in rows:
             z = origin_z + row * cell
-            for column in range(first_column, last_column + 1):
-                x = origin_x + column * cell
-                weight_a = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / det
-                weight_b = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / det
-                weight_c = 1 - weight_a - weight_b
-                if weight_a < 0 or weight_b < 0 or weight_c < 0:
-                    continue
-                height = weight_a * a[1] + weight_b * b[1] + weight_c * c[1]
+            for column in columns:
+                height = height_in(triangle, det, origin_x + column * cell, z)
                 here = row * points + column
-                if best[here] is None or (kind, height) > best[here][:2]:
+                if height is not None and (best[here] is None or (kind, height) > best[here][:2]):
                     best[here] = (kind, height, surface)
     return [entry and entry[1] for entry in best], [entry[2] if entry else PLAIN_LAND for entry in best]
+
+
+# ---------------------------------------------------------------- the surfaces' edges, as distances
+def near_edges(surfaces, points):
+    """[(index, codes)]: the grid points with another surface within EDGE_REACH points each way, in grid order, and the
+    surfaces there (sorted codes)"""
+    near = []
+    for row in range(points):
+        for column in range(points):
+            codes = {surfaces[near_row * points + near_column]
+                     for near_row in range(max(0, row - EDGE_REACH), min(points, row + EDGE_REACH + 1))
+                     for near_column in range(max(0, column - EDGE_REACH), min(points, column + EDGE_REACH + 1))}
+            if len(codes) > 1:
+                near.append((row * points + column, sorted(codes)))
+    return near
+
+
+def mixed_squares(surfaces, points):
+    """the grid squares (each by its first corner's index) whose four corners aren't all one surface"""
+    squares = []
+    for row in range(points - 1):
+        for column in range(points - 1):
+            first = row * points + column
+            corner_codes = {surfaces[first], surfaces[first + 1], surfaces[first + points], surfaces[first + points + 1]}
+            if len(corner_codes) > 1:
+                squares.append(first)
+    return squares
+
+
+def surface_lookup(land, origin_x, origin_z, cell, points, squares):
+    """surface_at(x, z): the surface rasterize would find at any point of the given grid squares"""
+    buckets = {square: [] for square in squares}
+    for (kind, surface), triangle in land:
+        det = flat_det(triangle)
+        if det is None:
+            continue
+        # a square's first corner is within a cell before the triangle's extent if the square overlaps it
+        columns, rows = grid_span(triangle, origin_x, origin_z, cell, points, margin=cell)
+        for row in rows:
+            for column in columns:
+                bucket = buckets.get(row * points + column)
+                if bucket is not None:
+                    bucket.append((kind, surface, triangle, det))
+
+    def surface_at(x, z):
+        column = min(points - 2, int((x - origin_x) // cell))
+        row = min(points - 2, int((z - origin_z) // cell))
+        best = None
+        for kind, surface, triangle, det in buckets[row * points + column]:
+            height = height_in(triangle, det, x, z)
+            if height is not None and (best is None or (kind, height) > best[:2]):
+                best = (kind, height, surface)
+        return best[2] if best else PLAIN_LAND
+    return surface_at
+
+
+def edge_pieces(surface_at, surfaces, origin_x, origin_z, cell, points, squares):
+    """{(code, square): [(start, end)]}: each surface's edge through each mixed square, as straight pieces between
+    where it crosses the square's sides (found by halving the side BISECT_STEPS times): marching squares, one surface
+    at a time, inside or not"""
+    place = lambda index: (origin_x + index % points * cell, origin_z + index // points * cell)
+    crossings = {}
+
+    def crossing(code, inside_corner, outside_corner):
+        key = (code, inside_corner, outside_corner)
+        if key not in crossings:
+            (inside_x, inside_z), (outside_x, outside_z) = place(inside_corner), place(outside_corner)
+            toward_inside, toward_outside = 0.0, 1.0   # how far along the side, from the inside corner
+            for _ in range(BISECT_STEPS):
+                middle = (toward_inside + toward_outside) / 2
+                at = surface_at(inside_x + (outside_x - inside_x) * middle, inside_z + (outside_z - inside_z) * middle)
+                if at == code:
+                    toward_inside = middle
+                else:
+                    toward_outside = middle
+            along = (toward_inside + toward_outside) / 2
+            crossings[key] = (inside_x + (outside_x - inside_x) * along, inside_z + (outside_z - inside_z) * along)
+        return crossings[key]
+
+    pieces = {}
+    for square in squares:
+        corners = (square, square + 1, square + points + 1, square + points)   # around the square
+        for code in {surfaces[corner] for corner in corners}:
+            inside = [surfaces[corner] == code for corner in corners]
+            # side k runs from corner k to corner k + 1; where it changes inside to out, the edge crosses it
+            crossed = [crossing(code, *((corners[k], corners[(k + 1) % 4]) if inside[k] else (corners[(k + 1) % 4], corners[k])))
+                       for k in range(4) if inside[k] != inside[(k + 1) % 4]]
+            if len(crossed) == 2:
+                pieces[(code, square)] = [tuple(crossed)]
+            elif len(crossed) == 4:
+                # a saddle: opposite corners alike; the square's middle says whether corners 0 and 2 join across it
+                # (then corner 1 is cut off by sides 0 and 1) or 1 and 3 do (corner 0, by sides 3 and 0)
+                (x, z) = place(square)
+                middle_inside = surface_at(x + cell / 2, z + cell / 2) == code
+                pairs = ((0, 1), (2, 3)) if middle_inside == inside[0] else ((3, 0), (1, 2))
+                pieces[(code, square)] = [(crossed[a], crossed[b]) for a, b in pairs]
+    return pieces
+
+
+def distance_to_piece(x, z, start, end):
+    """from (x, z) to the nearest point of the straight piece start..end"""
+    along_x, along_z = end[0] - start[0], end[1] - start[1]
+    length_squared = along_x * along_x + along_z * along_z
+    share = 0.0 if length_squared == 0 else max(0.0, min(1.0, ((x - start[0]) * along_x + (z - start[1]) * along_z) / length_squared))
+    return math.hypot(x - start[0] - along_x * share, z - start[1] - along_z * share)
+
+
+def edge_distances(land, surfaces, origin_x, origin_z, cell, points):
+    """edgeDistances (see the docstring): for each point near_edges finds, each surface there's signed distance from
+    the point to its edge, in EDGE_RANGE_CELLS either way, as two DISTANCE_DIGITS characters"""
+    squares = mixed_squares(surfaces, points)
+    surface_at = surface_lookup(land, origin_x, origin_z, cell, points, squares)
+    pieces = edge_pieces(surface_at, surfaces, origin_x, origin_z, cell, points, squares)
+    base, steps = len(DISTANCE_DIGITS), len(DISTANCE_DIGITS) ** 2 - 1
+    saved = []
+    for here, codes in near_edges(surfaces, points):
+        row, column = divmod(here, points)
+        x, z = origin_x + column * cell, origin_z + row * cell
+        for code in codes:
+            nearest = math.inf
+            # the edge is within EDGE_REACH points of here, so within the squares that far around
+            for square_row in range(max(0, row - EDGE_REACH - 1), min(points - 1, row + EDGE_REACH + 1)):
+                for square_column in range(max(0, column - EDGE_REACH - 1), min(points - 1, column + EDGE_REACH + 1)):
+                    for start, end in pieces.get((code, square_row * points + square_column), ()):
+                        nearest = min(nearest, distance_to_piece(x, z, start, end))
+            cells = min(nearest / cell, EDGE_RANGE_CELLS)
+            signed = -cells if surfaces[here] == code else cells   # inside the surface: < 0
+            step = round((signed + EDGE_RANGE_CELLS) / (2 * EDGE_RANGE_CELLS) * steps)
+            saved.append(DISTANCE_DIGITS[step // base] + DISTANCE_DIGITS[step % base])
+    return "".join(saved)
+
+
+def _check_edge_distances():
+    """asphalt east of the slanted line x = 0.5 + 0.3 z, points 2 m apart: the saved distances are the line's"""
+    slant, offset = 0.3, 0.5
+    corners = [(offset + slant * -20, 0, -20), (30, 0, -20), (30, 0, 20), (offset + slant * 20, 0, 20)]
+    land = [((NEAR, ASPHALT), (corners[0], corners[1], corners[2])), ((NEAR, ASPHALT), (corners[0], corners[2], corners[3]))]
+    origin, cell, points = -8, 2, 9
+    surfaces = rasterize(land, origin, origin, cell, points)[1]
+    saved = edge_distances(land, surfaces, origin, origin, cell, points)
+    base, steps = len(DISTANCE_DIGITS), len(DISTANCE_DIGITS) ** 2 - 1
+    read = 0
+    for here, codes in near_edges(surfaces, points):
+        row, column = divmod(here, points)
+        x, z = origin + column * cell, origin + row * cell
+        east_of_line = (x - offset - slant * z) / math.hypot(1, slant)
+        for code in codes:
+            step = DISTANCE_DIGITS.index(saved[read]) * base + DISTANCE_DIGITS.index(saved[read + 1])
+            read += 2
+            meters = (step / steps * 2 - 1) * EDGE_RANGE_CELLS * cell
+            expected = -east_of_line if code == ASPHALT else east_of_line
+            expected = max(-EDGE_RANGE_CELLS * cell, min(EDGE_RANGE_CELLS * cell, expected))
+            # (on the grid's border the nearest point of the line can be past it, where no pieces are)
+            on_border = row in (0, points - 1) or column in (0, points - 1)
+            assert on_border or abs(meters - expected) < 0.02, (row, column, code, meters, expected)
+    assert read == len(saved) and read > 0
 
 
 def fill_holes(heights, points):
@@ -257,18 +443,22 @@ def level_terrain(game, folder):
     if not road:
         return None
     origin_x, origin_z, cell, points = grid_area([row for route in road for row in route["sectors"]])
-    heights, surfaces = rasterize(layout_land(game, layout), origin_x, origin_z, cell, points)
+    land = layout_land(game, layout)
+    heights, surfaces = rasterize(land, origin_x, origin_z, cell, points)
     heights = fill_holes(heights, points)
     if heights is None:
         return None
+    distances = edge_distances(land, surfaces, origin_x, origin_z, cell, points)
     dm = routes.dm
     return {"version": TERRAIN_FORMAT_VERSION, "origin": [dm(origin_x), dm(origin_z)], "cell": dm(cell),
             "columns": points, "rows": points, "heights": [dm(h) for h in heights],
-            "surfaces": "".join(str(code) for code in surfaces)}
+            "surfaces": "".join(str(code) for code in surfaces),
+            "edgeDistances": distances}
 
 
 # ---------------------------------------------------------------- output
 def main(game, only_tracks):
+    _check_edge_distances()
     os.makedirs(OUT_DIR, exist_ok=True)
     statements, saved, skipped, seen = [], 0, [], set()
     for track, variation, folder in routes.events(game):

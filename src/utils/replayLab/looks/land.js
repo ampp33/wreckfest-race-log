@@ -6,6 +6,7 @@
 import * as THREE from 'three'
 import { TERRAIN_SURFACES } from '../../raceReplay.js'
 import { roadGeometry, skirtGeometry, finishLine, paintMaterial, badges, boxCarGeometry, carMeshes, carTones, eventRings, resetArcs, together } from '../labKit.js'
+import { roadRows, onSurface, lerpPoint } from '../labData.js'
 
 const GRID_CELLS = 48                // terrain cells per side: big enough that each facet shows
 const REAL_GRID_CELLS = 160          // with the game's own land: finer, so its berms and jumps by the road show without zigzags
@@ -15,6 +16,17 @@ const UNDER_ROAD_METERS = 0.15       // with the game's land, land under the roa
 const ROAD_ON_TOP = { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }   // the road wins where they meet
 const EDGE_LINE_WIDTH = 0.05         // each edge line's share of the road's half-width (about half a meter on most roads)
 const EDGE_LINE_LIFT_METERS = 0.03   // how far the edge lines sit over the road's surface
+const EDGE_LINE_CLIP_METERS = 0.25  // an edge line this far inside another route's road is left out (where routes meet)
+// With the game's land the edge lines are painted by the land's and the road's own shader (see roadOutline), so they
+// show on whichever is on top, and outline all the routes together: none runs across another's road
+const PAINTED_LINE_METERS = 0.5      // each line's width, just inside the outline
+const OUTLINE_TEXEL_METERS = 0.5     // the outline's distance grid: a texel this many meters across...
+const OUTLINE_MAX_TEXELS = 4096      // ...unless the roads span more texels than this: then wider
+const OUTLINE_BAND_METERS = 2        // distances kept this far either side of the outline (the line needs only its width)
+// The land paints no lines and, inside the outline, is drawn as if this much further from the camera: its coarse
+// facets, poking up through the road, would cover the road and its lines, so the road wins there; but where the road
+// doesn't cover it (seen low, past the road's edge) the land still shows, not a hole into the void under the map
+const LAND_PUSH_BACK_METERS = 3
 const LAND_RADII = 1.25              // the land reaches this far from the track's middle, in track radii
 const HEIGHT_SAMPLE_EVERY = 3        // every nth road frame is a height sample
 const NEARNESS_POWER = 3             // how sharply a sample's pull on the terrain falls with distance
@@ -27,7 +39,7 @@ const LOW_SHADE = 0.1, HIGH_SHADE = 0.45   // the land's gray at the road's lowe
 // With the game's land, the road's surfaces in their own colors (tarmac and gravel, sampled from the game's top-down
 // view of Clayridge) and all other ground one muted earth tone: the game's surface types are how it drives, not how
 // it looks (Clayridge's forest floor is "sand"), so only the road's are worth telling apart.
-const SURFACE_COLORS = { land: '#857B67', grass: '#6e734d', sand: '#B1947C', gravel: '#897162', mud: '#857B67', asphalt: '#42423F' }
+export const SURFACE_COLORS = { land: '#857B67', grass: '#6e734d', sand: '#B1947C', gravel: '#897162', mud: '#857B67', asphalt: '#42423F' }
 const LOW_LAND_DARKER = 0.3          // the island's lowest point this much darker than its highest (toward black)
 const ROAD_DARKER = 0                // the road's share darker than the same surface in the land: none, the edge lines outline it
                                      // (tarmac and gravel: sampled from the game's own top-down view of Clayridge)
@@ -48,7 +60,200 @@ function scatter(column, row) {
 // two surfaces' shares are equal, sharp at any zoom, softened across one screen pixel. The rest of the material
 // (vertex shades, flat shading) works as usual on top.
 const MAX_SURFACES = 8   // two textures' four channels each
-function surfaceMaterial(terrain, world, options) {
+const BROAD_PATCH_METERS = 30, FINE_PATCH_METERS = 9   // the shades' patches: a broad layer and a finer one over it
+const BROAD_PATCH_WEIGHT = 0.7
+const SHADE_CONTRAST = 1.2   // how far the patches stretch a surface's shades apart around its middle one
+// Ground detail over the patches (see groundDetail): a fine grain, faded out where a screen pixel covers more than it
+const GRAIN_METERS = [2.5, 0.8]      // the grain's two layers' sizes
+const GRAIN_STRENGTH = 0.14          // its brightness swing, either way, as a share of the color
+const ROCK_FROM_SLOPE = 0.6, ROCK_FULL_SLOPE = 1.2   // rise per meter (about 31° and 50°) where ground turns to bare rock
+const ROCK_LIGHTER = 1.12            // bare rock: the color's own gray, this much lighter...
+const ROCK_KEEPS_COLOR = 0.35        // ...keeping this share of the color
+const HOLLOW_RADIUS_CELLS = 4        // a point is in a hollow by how far it lies under the land this many grid cells around
+const HOLLOW_FULL_METERS = 2         // a hollow this deep is darkest; a ridge as high, lightest
+const HOLLOW_DARKER = 0.22           // the darkest hollow's share darker (a ridge's: half that, lighter)
+const WEAR_DARKER = 0.25             // a route's middle, where the tires pack the ground, this share darker
+const WEAR_FULL_ACROSS = 0.55, WEAR_NONE_ACROSS = 1.1    // the worn band: full to this share of the half-width, gone by that
+// Tire streaks (see tireStreaks): thin dark strips along each route, each its own car's line
+const STREAKS_PER_ROUTE = 80                  // old courses: years of cars
+const STREAK_WIDTH_METERS = [0.3, 1.0]        // each streak's width, picked between these
+const STREAK_OPACITY = [0.07, 0.2]         // and how dark it is (black over the road at this opacity)
+const STREAK_INSIDE_PULL = 0.45               // in a full corner, the streaks move this share of the half-width to its inside...
+const STREAK_CORNER_BUNCH = 0.4               // ...and their spread across the road narrows by this share
+const RACING_SETUP_METERS = 25               // the racing line sets up this far before a corner's middle and runs out as far after...
+const RACING_OUTSIDE_SHARE = 0.6              // ...out wide by this share of the corner's inside pull
+const STREAK_SPREAD = 0.55                    // its line's share of the half-width either side of the middle, at most
+const STREAK_DRIFT = [0.3, 1.2]               // how far its line wanders across, meters either way...
+const STREAK_DRIFT_METERS = [80, 240]         // ...over this many meters along the road
+const STREAK_GAP_METERS = [30, 120]           // it fades in and out along the road over about this many meters
+const STREAK_LIFT_METERS = 0.02               // over the road's surface (under the edge lines)
+const DIRT_STREAK_SHADE = 0.3                 // off asphalt, streaks are the surface's darkest shade times this
+// Corners darker (see cornerness): the road's turn per meter, averaged over this many meters either way, so it
+// builds through a corner's entry, peaks in its middle and fades on its exit
+const CORNER_SMOOTH_METERS = 15
+const CORNER_FULL_DEGREES_PER_METER = 1.5     // a turn this tight (or tighter) is a full corner (about a 40 m radius)
+const CORNER_DARKER = 0.22                    // a full corner's whole worn band this much darker (black at this opacity)
+const CORNER_STREAKS_DARKER = 1               // and its streaks this share darker again
+// The surfaces' shades for a race, by surface: SHADES hex colors each, darkest first: the defaults (one color, so all
+// shades alike), with the track's own over them (race.palette, from tracks.palette: per surface a "#rrggbb", or a list
+// of up to SHADES of them, darkest first) where it has a valid one.
+export const SHADES = 3   // shades a surface can have in a palette
+const HEX_COLOR = /^#[0-9a-f]{6}$/i
+function surfaceShadesOf(race) {
+  // one to SHADES colors spread over SHADES: one is all three; two are dark, between, light
+  const spread = hexes => Array.from({ length: SHADES }, (_, k) => {
+    const at = k * (hexes.length - 1) / (SHADES - 1), before = Math.floor(at)
+    return new THREE.Color(hexes[before]).lerp(new THREE.Color(hexes[Math.min(before + 1, hexes.length - 1)]), at - before)
+  })
+  const shades = Object.fromEntries(Object.entries(SURFACE_COLORS).map(([surface, hex]) => [surface, spread([hex])]))
+  for (const [surface, value] of Object.entries(race.palette ?? {})) {
+    const hexes = [value].flat()
+    if (surface in SURFACE_COLORS && hexes.length >= 1 && hexes.length <= SHADES && hexes.every(hex => HEX_COLOR.test(hex))) shades[surface] = spread(hexes)
+  }
+  return shades
+}
+
+// The land's detail at each grid point, finer than the mesh it's drawn on, as a half-float texture: its slope (the
+// height's rise per meter along the game's x and z), how deep it lies in a hollow (meters under the land
+// HOLLOW_RADIUS_CELLS around; a ridge's is below 0), and how worn the ground is by the cars (1 down a route's middle,
+// 0 off it: routeWear's, given).
+function groundDetail(terrain, wear) {
+  const { columns, rows, cell, heights } = terrain.surfaceShares()
+  const at = (column, row) => heights[clampIndex(row, rows) * columns + clampIndex(column, columns)]
+  const around = boxAverage(heights, columns, rows, HOLLOW_RADIUS_CELLS)
+  const texels = new Uint16Array(columns * rows * 4)
+  for (let row = 0; row < rows; row++) {
+    for (let column = 0; column < columns; column++) {
+      const point = row * columns + column
+      const slopeX = (at(column + 1, row) - at(column - 1, row)) / (2 * cell)
+      const slopeZ = (at(column, row + 1) - at(column, row - 1)) / (2 * cell)
+      const values = [slopeX, slopeZ, around[point] - heights[point], wear[point]]
+      values.forEach((value, channel) => { texels[point * 4 + channel] = THREE.DataUtils.toHalfFloat(value) })
+    }
+  }
+  const texture = new THREE.DataTexture(texels, columns, rows, THREE.RGBAFormat, THREE.HalfFloatType)
+  texture.magFilter = texture.minFilter = THREE.LinearFilter
+  texture.needsUpdate = true
+  return texture
+}
+const clampIndex = (index, count) => Math.max(0, Math.min(count - 1, index))
+
+// how far (x, z) is from the segment a -> b, flat
+function segmentDistance(x, z, a, b) {
+  const stepX = b.x - a.x, stepZ = b.z - a.z
+  const along = THREE.MathUtils.clamp(((x - a.x) * stepX + (z - a.z) * stepZ) / (stepX * stepX + stepZ * stepZ || 1e-9), 0, 1)
+  return Math.hypot(x - (a.x + stepX * along), z - (a.z + stepZ * along))
+}
+// whether (x, z) is inside the polygon through corners (flat): a line from it crosses the polygon's sides an odd
+// number of times
+function insidePolygon(x, z, corners) {
+  let inside = false
+  corners.forEach((a, k) => {
+    const b = corners[(k + 1) % corners.length]
+    if ((a.z > z) !== (b.z > z) && x < a.x + (z - a.z) / (b.z - a.z) * (b.x - a.x)) inside = !inside
+  })
+  return inside
+}
+
+// The outline of all the routes' roads together, for painting the edge lines: { texture, place }. Each texel holds how
+// far its point lies outside the nearest road (< 0 inside), in meters, kept to OUTLINE_BAND_METERS either way. Each
+// stretch of road between two frames is the four-sided piece the road is drawn as (their lines across, joined at the
+// edges); inside one, a point's distance is to its two edges only, not to the lines across it, which run on into the
+// next piece. place: the game's (x, z) -> the texture (u, v) as (u = x * place.x + place.y, v = z * place.z + place.w).
+// shortcut: flat, so where roads cross at different levels (a bridge) their outlines merge; give each level its own
+// texture if a track with an over-under needs it
+function roadOutline(lab) {
+  const edges = lab.routes.flatMap(route => route.frames.flatMap(frame => [frame.left, frame.right]))
+  const pad = OUTLINE_BAND_METERS + OUTLINE_TEXEL_METERS
+  const minX = edges.reduce((low, point) => Math.min(low, point.x), Infinity) - pad
+  const maxX = edges.reduce((high, point) => Math.max(high, point.x), -Infinity) + pad
+  const minZ = edges.reduce((low, point) => Math.min(low, point.z), Infinity) - pad
+  const maxZ = edges.reduce((high, point) => Math.max(high, point.z), -Infinity) + pad
+  const texel = Math.max(OUTLINE_TEXEL_METERS, (maxX - minX) / OUTLINE_MAX_TEXELS, (maxZ - minZ) / OUTLINE_MAX_TEXELS)
+  const columns = Math.ceil((maxX - minX) / texel) + 1, rows = Math.ceil((maxZ - minZ) / texel) + 1
+  const outside = new Float32Array(columns * rows).fill(OUTLINE_BAND_METERS)
+  for (const route of lab.routes) {
+    const frames = route.frames, last = route.loop ? frames.length : frames.length - 1
+    for (let k = 0; k < last; k++) {
+      const from = frames[k], to = frames[(k + 1) % frames.length]
+      const corners = [from.left, to.left, to.right, from.right]   // around the piece: along its left edge, back along its right
+      // the texels the piece (and OUTLINE_BAND_METERS past it) covers
+      const firstColumn = clampIndex(Math.floor((Math.min(...corners.map(c => c.x)) - OUTLINE_BAND_METERS - minX) / texel), columns)
+      const lastColumn = clampIndex(Math.ceil((Math.max(...corners.map(c => c.x)) + OUTLINE_BAND_METERS - minX) / texel), columns)
+      const firstRow = clampIndex(Math.floor((Math.min(...corners.map(c => c.z)) - OUTLINE_BAND_METERS - minZ) / texel), rows)
+      const lastRow = clampIndex(Math.ceil((Math.max(...corners.map(c => c.z)) + OUTLINE_BAND_METERS - minZ) / texel), rows)
+      for (let row = firstRow; row <= lastRow; row++) {
+        for (let column = firstColumn; column <= lastColumn; column++) {
+          const x = minX + column * texel, z = minZ + row * texel
+          const toEdges = Math.min(segmentDistance(x, z, from.left, to.left), segmentDistance(x, z, from.right, to.right))
+          const pastEdge = insidePolygon(x, z, corners)
+            ? -toEdges
+            : Math.min(toEdges, segmentDistance(x, z, from.left, from.right), segmentDistance(x, z, to.left, to.right))
+          const point = row * columns + column
+          outside[point] = Math.min(outside[point], pastEdge)
+        }
+      }
+    }
+  }
+  const texels = new Uint16Array(columns * rows)
+  outside.forEach((meters, point) => { texels[point] = THREE.DataUtils.toHalfFloat(Math.max(meters, -OUTLINE_BAND_METERS)) })
+  const texture = new THREE.DataTexture(texels, columns, rows, THREE.RedFormat, THREE.HalfFloatType)
+  texture.magFilter = texture.minFilter = THREE.LinearFilter   // read between texels: the outline runs smooth between them
+  texture.needsUpdate = true
+  // texel centers at u = (column + 0.5) / columns
+  const place = new THREE.Vector4(1 / (texel * columns), (0.5 - minX / texel) / columns, 1 / (texel * rows), (0.5 - minZ / texel) / rows)
+  return { texture, place }
+}
+
+// each grid value averaged with those up to radius cells away each way (a box), edges clamped
+function boxAverage(values, columns, rows, radius) {
+  const pass = (source, step, count, lines, lineStep) => {
+    const out = new Float32Array(source.length)
+    for (let line = 0; line < lines; line++) {
+      for (let k = 0; k < count; k++) {
+        let sum = 0
+        for (let offset = -radius; offset <= radius; offset++) sum += source[line * lineStep + clampIndex(k + offset, count) * step]
+        out[line * lineStep + k * step] = sum / (2 * radius + 1)
+      }
+    }
+    return out
+  }
+  return pass(pass(values, 1, columns, rows, columns), columns, rows, columns, 1)
+}
+
+// How worn each grid point is by the cars, 0..1: the routes stamped onto the grid every half cell, along and across,
+// most down the middle (to WEAR_FULL_ACROSS of the half-width), none by WEAR_NONE_ACROSS
+function routeWear(routes, { columns, rows, cell, originX, originZ }) {
+  const wear = new Float32Array(columns * rows)
+  const step = cell / 2
+  const stamp = (x, z, amount) => {
+    const column = Math.round((x - originX) / cell), row = Math.round((z - originZ) / cell)
+    if (column < 0 || column >= columns || row < 0 || row >= rows) return
+    wear[row * columns + column] = Math.max(wear[row * columns + column], amount)
+  }
+  for (const route of routes) {
+    const frames = route.frames, last = route.loop ? frames.length : frames.length - 1
+    for (let k = 0; k < last; k++) {
+      const from = frames[k], to = frames[(k + 1) % frames.length]
+      const steps = Math.max(1, Math.ceil(Math.hypot(to.center.x - from.center.x, to.center.z - from.center.z) / step))
+      for (let s = 0; s < steps; s++) {
+        const along = s / steps
+        const centerX = from.center.x + (to.center.x - from.center.x) * along, centerZ = from.center.z + (to.center.z - from.center.z) * along
+        const acrossX = from.across.x + (to.across.x - from.across.x) * along, acrossZ = from.across.z + (to.across.z - from.across.z) * along
+        const halfWidth = from.halfWidth + (to.halfWidth - from.halfWidth) * along
+        for (let across = -halfWidth; across <= halfWidth; across += step) {
+          const share = Math.abs(across) / halfWidth
+          stamp(centerX + acrossX * across, centerZ + acrossZ * across, 1 - THREE.MathUtils.smoothstep(share, WEAR_FULL_ACROSS, WEAR_NONE_ACROSS))
+        }
+      }
+    }
+  }
+  return wear
+}
+
+// edges: { outline (roadOutline's), color, cutRoad }: the edge lines, painted over the lit surface just inside the
+// outline; cutRoad: the land's surface: no lines, and pushed back inside the outline (see LAND_PUSH_BACK_METERS)
+function surfaceMaterial(terrain, world, surfaceShades, detail, edges, options) {
   const { columns, rows, cell, originX, originZ, shares } = terrain.surfaceShares()
   const codes = [...shares.keys()].slice(0, MAX_SURFACES)
   const packs = [0, 1].map(pack => {
@@ -63,7 +268,8 @@ function surfaceMaterial(terrain, world, options) {
     texture.needsUpdate = true
     return texture
   })
-  const colors = Array.from({ length: MAX_SURFACES }, (_, k) => new THREE.Color(SURFACE_COLORS[TERRAIN_SURFACES[codes[k]]] ?? SURFACE_COLORS.land))
+  // each surface's SHADES shades, surface by surface (a surface past the codes present: land's)
+  const colors = Array.from({ length: MAX_SURFACES }, (_, k) => surfaceShades[TERRAIN_SURFACES[codes[k]]] ?? surfaceShades.land).flat()
   // a scene point (x, z) -> its place on the textures (0..1, grid points at texel centers): the game's x and z
   // (world.ground: x + its center x, its center z - z) less the grid's origin, in cells, plus half a texel
   const origin = world.ground(0, 0)
@@ -71,21 +277,50 @@ function surfaceMaterial(terrain, world, options) {
     1 / (cell * columns), ((origin.x - originX) / cell + 0.5) / columns,
     -1 / (cell * rows), ((origin.z - originZ) / cell + 0.5) / rows,
   )
+  // the outline's place, from the game's (x, z) to the scene's (x, z), as the surfaces' above
+  const outline = edges.outline.place
+  const outlinePlace = new THREE.Vector4(outline.x, origin.x * outline.x + outline.y, -outline.z, origin.z * outline.z + outline.w)
   const material = new THREE.MeshLambertMaterial(options)
+  // three.js shares a compiled shader between materials with the same onBeforeCompile: the cut makes it another
+  material.customProgramCacheKey = () => (edges.cutRoad ? 'land-cut' : 'land-whole')
   material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, {
-      surfaceShares: { value: packs[0] }, moreSurfaceShares: { value: packs[1] }, surfaceColors: { value: colors },
+      surfaceShares: { value: packs[0] }, moreSurfaceShares: { value: packs[1] }, surfaceShades: { value: colors },
       surfacePlace: { value: place }, surfaceGridSize: { value: new THREE.Vector2(columns, rows) },
+      groundDetail: { value: detail }, relief: { value: world.relief },
+      roadOutline: { value: edges.outline.texture }, outlinePlace: { value: outlinePlace }, edgeColor: { value: edges.color },
     })
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nuniform vec4 surfacePlace;\nvarying vec2 vSurfacePlace;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurfacePlace = vec2(transformed.x * surfacePlace.x + surfacePlace.y, transformed.z * surfacePlace.z + surfacePlace.w);')
+      .replace('#include <common>', '#include <common>\nuniform vec4 surfacePlace;\nvarying vec2 vSurfacePlace;\nvarying vec2 vGround;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurfacePlace = vec2(transformed.x * surfacePlace.x + surfacePlace.y, transformed.z * surfacePlace.z + surfacePlace.w);\nvGround = transformed.xz;')
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
-uniform sampler2D surfaceShares, moreSurfaceShares;
-uniform vec3 surfaceColors[${MAX_SURFACES}];
+uniform sampler2D surfaceShares, moreSurfaceShares, groundDetail, roadOutline;
+uniform vec4 outlinePlace;
+uniform vec3 edgeColor;
+uniform float relief;   // the scene's heights per game meter
+uniform mat4 projectionMatrix;   // (three.js gives it to the vertex shader only)
+uniform vec3 surfaceShades[${MAX_SURFACES * SHADES}];
 uniform vec2 surfaceGridSize;
 varying vec2 vSurfacePlace;
+varying vec2 vGround;   // the scene's x, z: meters
+// Soft patches over the ground, 0..1: value noise, a broad layer and a finer one, so each surface drifts between its
+// shades like worn and fresh ground, mown and long grass.
+float scatterAt(vec2 cell) { return fract(sin(dot(cell, vec2(127.1, 311.7))) * 43758.5453); }
+float valueNoise(vec2 point) {
+  vec2 cell = floor(point), within = fract(point), ease = within * within * (3.0 - 2.0 * within);
+  return mix(mix(scatterAt(cell), scatterAt(cell + vec2(1.0, 0.0)), ease.x),
+             mix(scatterAt(cell + vec2(0.0, 1.0)), scatterAt(cell + vec2(1.0, 1.0)), ease.x), ease.y);
+}
+float patches() {
+  return ${BROAD_PATCH_WEIGHT.toFixed(2)} * valueNoise(vGround / ${BROAD_PATCH_METERS.toFixed(1)}) + ${(1 - BROAD_PATCH_WEIGHT).toFixed(2)} * valueNoise(vGround / ${FINE_PATCH_METERS.toFixed(1)} + 17.0);
+}
+// a surface's color where the patches are at amount: its darkest shade at 0, the middle at 0.5, its lightest at 1
+vec3 shadeOf(int surface, float amount) {
+  vec3 dark = surfaceShades[surface * ${SHADES}], middle = surfaceShades[surface * ${SHADES} + 1], light = surfaceShades[surface * ${SHADES} + 2];
+  vec3 shade = amount < 0.5 ? mix(dark, middle, amount * 2.0) : mix(middle, light, amount * 2.0 - 1.0);
+  return clamp(middle + (shade - middle) * ${SHADE_CONTRAST.toFixed(2)}, 0.0, 1.0);
+}
 // the cubic B-spline's weights for the four grid points around, the point being fraction of the way past the second
 vec4 splineWeights(float fraction) {
   vec4 distances = vec4(1.0, 2.0, 3.0, 4.0) - fraction;
@@ -106,6 +341,41 @@ vec4 smoothRead(sampler2D grid, vec2 place) {
   return mix(mix(texture2D(grid, reads.yw), texture2D(grid, reads.xw), towardFirstX),
              mix(texture2D(grid, reads.yz), texture2D(grid, reads.xz), towardFirstX), towardFirstZ);
 }
+// A layer of value noise this many meters across, faded to its middle where a screen pixel covers more than half of it
+// (so it doesn't shimmer zoomed out)
+float grain(float meters, float seed) {
+  float footprint = length(fwidth(vGround));
+  float fade = 1.0 - smoothstep(meters * 0.25, meters * 0.5, footprint);
+  return (valueNoise(vGround / meters + seed) - 0.5) * fade;
+}
+// the ground's detail here (see groundDetail); none past the grid's edge, where reads would smear its last row outward
+bool onGrid() { return all(greaterThan(vSurfacePlace, vec2(0.0))) && all(lessThan(vSurfacePlace, vec2(1.0))); }
+vec4 detailAt() { return onGrid() ? smoothRead(groundDetail, vSurfacePlace) : vec4(0.0); }
+// The surface color with the ground's detail on it: fine grain, bare rock on steep banks, hollows darker and ridges
+// lighter, the routes' worn middles darker.
+vec3 groundTone(vec3 color) {
+  vec4 detail = detailAt();
+  float steep = smoothstep(${ROCK_FROM_SLOPE.toFixed(2)}, ${ROCK_FULL_SLOPE.toFixed(2)}, length(detail.xy));
+  vec3 rock = mix(vec3(dot(color, vec3(0.299, 0.587, 0.114)) * ${ROCK_LIGHTER.toFixed(2)}), color, ${ROCK_KEEPS_COLOR.toFixed(2)});
+  color = mix(color, rock, steep);
+  float hollow = clamp(detail.z / ${HOLLOW_FULL_METERS.toFixed(1)}, -1.0, 1.0);
+  color *= 1.0 - ${HOLLOW_DARKER.toFixed(2)} * (hollow > 0.0 ? hollow : hollow * 0.5);
+  color *= 1.0 - ${WEAR_DARKER.toFixed(2)} * detail.w;
+  float grains = grain(${GRAIN_METERS[0].toFixed(1)}, 41.0) + grain(${GRAIN_METERS[1].toFixed(1)}, 83.0);
+  return clamp(color * (1.0 + ${(GRAIN_STRENGTH * 2).toFixed(2)} * grains), 0.0, 1.0);
+}
+// how much of this pixel the edge lines cover, 0..1: of the stretch of the outline's distances the pixel spans, the
+// share on the band PAINTED_LINE_METERS wide just inside the outline. Never wider than the line: far off, where a pixel
+// spans meters, it fades instead of spreading onto the land beside the road
+float pastRoadEdge() {
+  return texture2D(roadOutline, vec2(vGround.x * outlinePlace.x + outlinePlace.y, vGround.y * outlinePlace.z + outlinePlace.w)).r;
+}
+float edgeLine() {
+  float pastEdge = pastRoadEdge();
+  float halfPixel = max(fwidth(pastEdge), 1e-5) * 0.5;
+  float onLine = min(pastEdge + halfPixel, 0.0) - max(pastEdge - halfPixel, -${PAINTED_LINE_METERS.toFixed(2)});
+  return clamp(onLine / (2.0 * halfPixel), 0.0, 1.0);
+}
 vec3 surfaceColor() {
   vec4 first = smoothRead(surfaceShares, vSurfacePlace), more = smoothRead(moreSurfaceShares, vSurfacePlace);
   float share[${MAX_SURFACES}] = float[](first.r, first.g, first.b, first.a, more.r, more.g, more.b, more.a);
@@ -118,9 +388,26 @@ vec3 surfaceColor() {
   // the lead over the runner-up is 0 on their edge: blend the two across the one pixel where it is
   float lead = best - next;
   float clear = clamp(lead / max(fwidth(lead), 1e-5), 0.0, 1.0);
-  return mix(mix(surfaceColors[bestSurface], surfaceColors[nextSurface], 0.5), surfaceColors[bestSurface], clear);
+  float amount = patches();
+  vec3 bestColor = shadeOf(bestSurface, amount), nextColor = shadeOf(nextSurface, amount);
+  return groundTone(mix(mix(bestColor, nextColor, 0.5), bestColor, clear));
 }`)
       .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= surfaceColor();')
+      .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+${edges.cutRoad ? `float pushBack = pastRoadEdge() < 0.0 ? ${LAND_PUSH_BACK_METERS.toFixed(1)} * relief : 0.0;
+vec4 pushedClip = projectionMatrix * vec4(-vViewPosition - vec3(0.0, 0.0, pushBack), 1.0);   // view space looks down -z
+gl_FragDepth = pushBack > 0.0 ? 0.5 + 0.5 * pushedClip.z / pushedClip.w : gl_FragCoord.z;` : ''}`)
+      // the lines unlit, as paint over the road was
+      .replace('#include <opaque_fragment>', `#include <opaque_fragment>
+${edges.cutRoad ? '' : 'gl_FragColor.rgb = mix(gl_FragColor.rgb, edgeColor, edgeLine());'}`)
+      // lit by the land's own slope there (the detail texture's), not the mesh's coarser facets; past the grid, the mesh's
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+if (onGrid()) {
+  vec2 slope = detailAt().xy;
+  // the scene's z runs against the game's, its heights are relief times the game's
+  vec3 sceneNormal = normalize(vec3(-relief * slope.x, 1.0, relief * slope.y));
+  normal = normalize((viewMatrix * vec4(sceneNormal, 0.0)).xyz);
+}`)
   }
   return material
 }
@@ -137,6 +424,168 @@ function paintFacets(geometry, colorAt) {
   }
   facets.setAttribute('color', new THREE.BufferAttribute(colors, 3))
   return facets
+}
+
+// Tire streaks and darker corners, as one see-through mesh over the road: dark (streakColorAt) at each point's own opacity. Per
+// route, a soft band over its worn middle, as dark as the road there is a corner (cornerness), and STREAKS_PER_ROUTE
+// thin strips, each a car's line: from its own place across the road, wandering slowly from side to side, fading in
+// and out along it, darker in corners. Each strip is soft-edged: clear at its sides, darkest down its middle.
+const STREAK_ROW_EVERY = 3    // every nth of roadRows' lines across (a meter apart): plenty for lines this soft
+const STREAK_SMOOTH_METERS = 8   // the road the streaks follow: its edges averaged over this many meters either way
+
+// Lines across the road ({ left, right, station }) with their kinks smoothed out: each one's middle, direction across
+// and width averaged over the lines within STREAK_SMOOTH_METERS of it along the road, so streaks placed between the
+// edges run smooth where the edges jut
+function smoothRows(rows) {
+  const middles = rows.map(row => lerpPoint(row.left, row.right, 0.5))
+  const across = rows.map(row => {
+    const x = row.right.x - row.left.x, z = row.right.z - row.left.z, width = Math.hypot(x, z) || 1
+    return { x: x / width, z: z / width, halfWidth: width / 2 }
+  })
+  let from = 0, to = 0
+  const sums = { x: 0, y: 0, z: 0, acrossX: 0, acrossZ: 0, halfWidth: 0 }
+  const add = (k, sign) => {
+    sums.x += sign * middles[k].x; sums.y += sign * middles[k].y; sums.z += sign * middles[k].z
+    sums.acrossX += sign * across[k].x; sums.acrossZ += sign * across[k].z; sums.halfWidth += sign * across[k].halfWidth
+  }
+  return rows.map(row => {
+    while (to < rows.length && rows[to].station <= row.station + STREAK_SMOOTH_METERS) add(to++, 1)
+    while (rows[from].station < row.station - STREAK_SMOOTH_METERS) add(from++, -1)
+    const count = to - from
+    const middle = { x: sums.x / count, y: sums.y / count, z: sums.z / count }
+    const length = Math.hypot(sums.acrossX, sums.acrossZ) || 1
+    const reach = sums.halfWidth / count
+    const offset = { x: sums.acrossX / length * reach, z: sums.acrossZ / length * reach }
+    return {
+      station: row.station,
+      left: { x: middle.x - offset.x, y: middle.y, z: middle.z - offset.z },
+      right: { x: middle.x + offset.x, y: middle.y, z: middle.z + offset.z },
+    }
+  })
+}
+function tireStreaks(ctx, surfaceShades) {
+  const { lab, world } = ctx
+  const lift = STREAK_LIFT_METERS * world.relief
+  const positions = [], colors = [], indices = []
+  // the streaks' color by what the road is made of there: black on asphalt (rubber), else the surface's own darkest
+  // shade, darker still (packed dirt)
+  const { columns: gridColumns, rows: gridRows, cell, originX, originZ, shares } = lab.terrain.surfaceShares()
+  const streakColors = TERRAIN_SURFACES.map(surface => (surface === 'asphalt'
+    ? [0, 0, 0] : surfaceShades[surface][0].clone().multiplyScalar(DIRT_STREAK_SHADE).toArray()))
+  const streakColorAt = ({ x, z }) => {
+    const column = clampIndex(Math.round((x - originX) / cell), gridColumns), row = clampIndex(Math.round((z - originZ) / cell), gridRows)
+    let most = -1, surface = 0
+    for (const [code, share] of shares) if (share[row * gridColumns + column] > most) { most = share[row * gridColumns + column]; surface = code }
+    return streakColors[surface] ?? streakColors[0]
+  }
+  const random = seededRandom(lab.routes.length * 7919 + lab.routes[0].frames.length)
+  const between = ([low, high]) => low + (high - low) * random()
+  // a strip through rows (each { left, right }): at each, points at `across` (-1 left edge .. 1 right) and opacities
+  const addStrip = (rows, acrossAndOpacity) => {
+    let first = -1, columns = 0
+    rows.forEach((row, k) => {
+      const points = acrossAndOpacity(row, k)
+      if (k === 0) { first = positions.length / 3; columns = points.length }
+      for (const { across, opacity } of points) {
+        const ground = onSurface(lab, lerpPoint(row.left, row.right, (across + 1) / 2))
+        const point = world.point(ground)
+        positions.push(point.x, point.y + lift, point.z)
+        colors.push(...streakColorAt(ground), opacity)
+      }
+      if (k === 0) return
+      const before = first + (k - 1) * columns, here = before + columns
+      for (let column = 0; column < columns - 1; column++) indices.push(before + column, before + column + 1, here + column, before + column + 1, here + column + 1, here + column)
+    })
+  }
+  for (const route of lab.routes) {
+    const rows = smoothRows(roadRows(lab, route).filter((_, k) => k % STREAK_ROW_EVERY === 0))
+    const { corner, line } = cornerness(rows)
+    // the darker band follows the cars to the inside too
+    addStrip(rows, (_, k) => [
+      { across: -WEAR_NONE_ACROSS, opacity: 0 }, { across: line[k] * STREAK_INSIDE_PULL, opacity: CORNER_DARKER * corner[k] }, { across: WEAR_NONE_ACROSS, opacity: 0 },
+    ].map(point => ({ ...point, across: Math.max(-1, Math.min(1, point.across)) })))
+    for (let streak = 0; streak < STREAKS_PER_ROUTE; streak++) {
+      const middle = (random() * 2 - 1) * STREAK_SPREAD, drift = between(STREAK_DRIFT), opacity = between(STREAK_OPACITY)
+      const driftMeters = between(STREAK_DRIFT_METERS), gapMeters = between(STREAK_GAP_METERS), widthMeters = between(STREAK_WIDTH_METERS)
+      const [driftPhase, gapPhase] = [random(), random()].map(phase => phase * 2 * Math.PI)
+      addStrip(rows, (row, k) => {
+        const turn = meters => 2 * Math.PI * row.station / meters   // this row's place in a wave this long
+        const halfWidth = Math.hypot(row.right.x - row.left.x, row.right.z - row.left.z) / 2
+        // a slow wander, meters either way (a share of the width would swing far on a wide road)
+        const wander = middle + drift * Math.sin(turn(driftMeters) + driftPhase) / halfWidth
+        // in a corner the cars bunch up and cut to its inside
+        const across = wander * (1 - STREAK_CORNER_BUNCH * corner[k]) + line[k] * STREAK_INSIDE_PULL
+        const showing = THREE.MathUtils.smoothstep(0.5 + 0.5 * Math.sin(turn(gapMeters) + gapPhase), 0.25, 0.6)
+        const darkest = opacity * showing * (1 + CORNER_STREAKS_DARKER * corner[k])
+        const side = widthMeters / 2 / halfWidth
+        const at = Math.max(-1 + side, Math.min(1 - side, across))
+        return [{ across: at - side, opacity: 0 }, { across: at, opacity: darkest }, { across: at + side, opacity: 0 }]
+      })
+    }
+  }
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 4))
+  geometry.setIndex(indices)
+  return new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, ...ROAD_ON_TOP }))
+}
+
+// The road's corners at each of its lines across (rows: { left, right, station }), all averaged over
+// CORNER_SMOOTH_METERS either way. -> { corner: how much of a corner it is, 0..1: its turn per meter (how fast the
+// line across swings round) as a share of CORNER_FULL_DEGREES_PER_METER; inside: that, signed by the corner's inside
+// (-1 left .. 1 right): the side whose edge runs shorter; line: the racing line's place across the road, -1..1 }
+function cornerness(rows) {
+  const flat = (p, q) => Math.hypot(q.x - p.x, q.z - p.z)
+  // Over a stretch of road the outer edge runs longer than the inner by the road's width times the angle it turns
+  // through, so the edges' difference is the turn, signed by the side, and jitter in the edges cancels out (where
+  // summing each step's own swing, either way, would add it up and see corners on every straight).
+  const leftLonger = rows.map((row, k) => (k === 0 ? 0 : flat(rows[k - 1].left, row.left) - flat(rows[k - 1].right, row.right)))
+  const width = rows.map(row => flat(row.left, row.right))
+  let from = 0, to = 0, longer = 0, widths = 0
+  const corner = [], inside = []
+  for (const row of rows) {
+    while (to < rows.length && rows[to].station <= row.station + CORNER_SMOOTH_METERS) { longer += leftLonger[to]; widths += width[to]; to++ }
+    while (rows[from].station < row.station - CORNER_SMOOTH_METERS) { longer -= leftLonger[from]; widths -= width[from]; from++ }
+    const meters = Math.max(rows[to - 1].station - rows[from].station, 1)
+    const turnDegrees = THREE.MathUtils.radToDeg(longer / (widths / (to - from)))
+    // + the left edge longer: the right is the inside
+    const signed = THREE.MathUtils.clamp(turnDegrees / meters / CORNER_FULL_DEGREES_PER_METER, -1, 1)
+    corner.push(Math.abs(signed))
+    inside.push(signed)
+  }
+  // the racing line: wide before a corner, in at its middle, wide after: here's inside less a share of the inside
+  // RACING_SETUP_METERS ahead (turning in from the outside) and as far behind (running out to it)
+  const insideAt = station => {
+    let low = 0, high = rows.length - 1
+    while (low < high) { const middle = (low + high) >> 1; if (rows[middle].station < station) low = middle + 1; else high = middle }
+    return inside[low]
+  }
+  // only as far as the road there turns harder than here: through a long sweeper the line stays in
+  const harder = (there, here) => Math.sign(there) * Math.max(0, Math.abs(there) - Math.abs(here))
+  const line = rows.map((row, k) => THREE.MathUtils.clamp(inside[k] - RACING_OUTSIDE_SHARE
+    * (harder(insideAt(row.station + RACING_SETUP_METERS), inside[k]) + harder(insideAt(row.station - RACING_SETUP_METERS), inside[k])), -1, 1))
+  return { corner, inside, line }
+}
+
+// a repeatable 0..1 random number generator (mulberry32), so the streaks are the same every build
+function seededRandom(seed) {
+  let state = seed >>> 0
+  return () => {
+    state = (state + 0x6D2B79F5) >>> 0
+    let mixed = Math.imul(state ^ (state >>> 15), state | 1)
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61)
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+// An indexed geometry with each corner in the color colorAt(x, y, z) gives for it, blended across the triangles
+function paintCorners(geometry, colorAt) {
+  const corners = geometry.getAttribute('position'), colors = new Float32Array(corners.count * 3)
+  for (let corner = 0; corner < corners.count; corner++) {
+    colors.set(colorAt(corners.getX(corner), corners.getY(corner), corners.getZ(corner)).toArray(), corner * 3)
+  }
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+  return geometry
 }
 
 // Without the game's land: (x, z) -> a guessed height, scene coordinates: the road's heights averaged, nearer ones
@@ -191,17 +640,23 @@ export function buildLand(ctx) {
   sun.position.set(-world.radius, world.radius * 0.3, world.radius * 0.5)
   scene.add(sun)
 
+  const reach = world.radius * LAND_RADII
+  const landGrid = lab.terrain?.surfaceShares()
   const cells = lab.terrain ? REAL_GRID_CELLS : GRID_CELLS
-  const reach = world.radius * LAND_RADII, cell = reach * 2 / cells
+  const cell = reach * 2 / cells
+  // the road's footprint on the land's grid (routeWear's: worn is on the road)
+  const wear = lab.terrain && routeWear(lab.routes, landGrid)
+  const onRoad = (x, z) => {
+    const column = Math.round((x - landGrid.originX) / landGrid.cell), row = Math.round((z - landGrid.originZ) / landGrid.cell)
+    return column >= 0 && column < landGrid.columns && row >= 0 && row < landGrid.rows && wear[row * landGrid.columns + column] > 0
+  }
   // the land's height at a scene point: the game's land, or guessed from the road. Under the road the game's sits
   // UNDER_ROAD_METERS lower: the road is drawn on the same land from points a meter apart, and the land's coarser
   // facets, cutting straight across a dip, would otherwise come up through it. Everywhere else it's the land's own.
   const gameLand = (x, z) => {
     const ground = world.ground(x, z)
     const height = lab.terrain.heightAt(ground.x, ground.z)
-    const spot = lab.locate(ground.x, ground.z, height)
-    const underRoad = spot && Math.abs(spot.across) <= spot.halfWidth
-    return world.height(height - (underRoad ? UNDER_ROAD_METERS : 0))
+    return world.height(height - (onRoad(ground.x, ground.z) ? UNDER_ROAD_METERS : 0))
   }
   const heightAt = lab.terrain ? gameLand : guessedLand(lab, world)
   const drop = lab.terrain ? 0 : TERRAIN_DROP_METERS * world.relief   // the game's land is where the road is: no drop
@@ -217,8 +672,9 @@ export function buildLand(ctx) {
       positions.push(x, heightAt(x, z) - drop, z)
     }
   }
-  const heights = positions.filter((_, k) => k % 3 === 1)
-  const lowest = Math.min(...heights), span = Math.max(...heights) - lowest || 1
+  let lowest = Infinity, highest = -Infinity   // (a loop: too many points to spread into Math.min)
+  for (let k = 1; k < positions.length; k += 3) { lowest = Math.min(lowest, positions[k]); highest = Math.max(highest, positions[k]) }
+  const span = highest - lowest || 1
   // each facet's shade: with the game's land, darker the lower it lies (over the surfaces' colors, painted on by
   // surfaceMaterial); else a gray from the island's lowest point to its highest
   const black = new THREE.Color('#000000'), white = new THREE.Color('#FFFFFF')
@@ -237,23 +693,37 @@ export function buildLand(ctx) {
   const gridGeometry = new THREE.BufferGeometry()
   gridGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
   gridGeometry.setIndex(indices)
-  const landGeometry = paintFacets(gridGeometry, landShade)
+  // the game's land is smooth, its shade blended between corners (surfaceMaterial lights it by the land's own finer
+  // slopes); a guessed land keeps its facets
+  const landGeometry = lab.terrain ? paintCorners(gridGeometry, landShade) : paintFacets(gridGeometry, landShade)
   landGeometry.computeVertexNormals()
-  const landLook = { vertexColors: true, flatShading: true, side: THREE.DoubleSide }
-  scene.add(new THREE.Mesh(landGeometry, lab.terrain ? surfaceMaterial(lab.terrain, world, landLook) : new THREE.MeshLambertMaterial(landLook)))
+  const surfaceShades = surfaceShadesOf(lab.race)
+  const detail = lab.terrain && groundDetail(lab.terrain, wear)
+  const landLook = { vertexColors: true, flatShading: !lab.terrain, side: THREE.DoubleSide }
+  // thin lines along the roads' edges: with no walls or step, they outline a road that's the same stuff as the land
+  // beside it (gravel on gravel). With the game's land, painted by the land's and the road's shader alike
+  const edges = { outline: lab.terrain && roadOutline(lab), color: palette.lightest() }
+  scene.add(new THREE.Mesh(landGeometry, lab.terrain ? surfaceMaterial(lab.terrain, world, surfaceShades, detail, { ...edges, cutRoad: true }, landLook) : new THREE.MeshLambertMaterial(landLook)))
 
   const roadColor = palette.color('road')
   // faceted like the land, so each jump's face and back catch the sun differently; with the game's land, painted by
-  // what the road is made of there (worked out as the land's is)
+  // what the road is made of there and lit by its slopes (worked out as the land's are)
   scene.add(new THREE.Mesh(roadGeometry(ctx), lab.terrain
-    ? surfaceMaterial(lab.terrain, world, { color: white.clone().lerp(black, ROAD_DARKER), flatShading: true, side: THREE.DoubleSide, ...ROAD_ON_TOP })
+    ? surfaceMaterial(lab.terrain, world, surfaceShades, detail, edges, { color: white.clone().lerp(black, ROAD_DARKER), side: THREE.DoubleSide, ...ROAD_ON_TOP })
     : new THREE.MeshLambertMaterial({ color: roadColor, flatShading: true, side: THREE.DoubleSide })))
-  // walls down the road's edges into a guessed land, which may lie a little off; the game's land needs none
-  if (!lab.terrain) scene.add(new THREE.Mesh(skirtGeometry(ctx, { depth: ROAD_WALL_METERS * world.relief }), new THREE.MeshLambertMaterial({ color: palette.mix('road', 'bg', 0.3), side: THREE.DoubleSide })))
-  // thin painted lines along both edges, flat on the road's surface: with no walls or step, they outline a road
-  // that's the same stuff as the land beside it (gravel on gravel)
-  const edgeLine = paintMaterial({ color: palette.lightest() })
-  scene.add(new THREE.Mesh(roadGeometry(ctx, { from: -1, to: -1 + EDGE_LINE_WIDTH, lift: EDGE_LINE_LIFT_METERS * world.relief }), edgeLine))
-  scene.add(new THREE.Mesh(roadGeometry(ctx, { from: 1 - EDGE_LINE_WIDTH, to: 1, lift: EDGE_LINE_LIFT_METERS * world.relief }), edgeLine))
+  if (lab.terrain) scene.add(tireStreaks(ctx, surfaceShades))
+  // walls down the road's edges into the land, so no gap shows between them: a guessed land may lie a little off; the
+  // game's land, coarser than the road laid on it, dips under the road's edge in places. There, the land's own colors
+  // and light, so the wall reads as the bank under the road
+  const wall = skirtGeometry(ctx, { depth: ROAD_WALL_METERS * world.relief })
+  wall.computeVertexNormals()
+  scene.add(new THREE.Mesh(wall, lab.terrain
+    ? surfaceMaterial(lab.terrain, world, surfaceShades, detail, { ...edges, cutRoad: true }, { side: THREE.DoubleSide })
+    : new THREE.MeshLambertMaterial({ color: palette.mix('road', 'bg', 0.3), side: THREE.DoubleSide })))
+  // else as strips flat on the road's surface
+  if (lab.terrain) return roadColor
+  const edgeLine = paintMaterial({ color: edges.color })
+  scene.add(new THREE.Mesh(roadGeometry(ctx, { from: -1, to: -1 + EDGE_LINE_WIDTH, lift: EDGE_LINE_LIFT_METERS * world.relief, clipMargin: EDGE_LINE_CLIP_METERS }), edgeLine))
+  scene.add(new THREE.Mesh(roadGeometry(ctx, { from: 1 - EDGE_LINE_WIDTH, to: 1, lift: EDGE_LINE_LIFT_METERS * world.relief, clipMargin: EDGE_LINE_CLIP_METERS }), edgeLine))
   return roadColor
 }

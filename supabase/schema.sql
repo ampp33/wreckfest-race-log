@@ -14,7 +14,10 @@ create table if not exists wf1.tracks (
     id uuid primary key default gen_random_uuid(),
     name text not null unique,
     slug text not null unique,
-    created_at timestamptz not null default now()
+    created_at timestamptz not null default now(),
+    -- the replay's land colors for this track's art, by surface: {"gravel": "#897162", ...} (land, asphalt, gravel,
+    -- sand, grass, mud); a surface left out keeps the replay's default color
+    palette jsonb
 );
 
 -- Track variations: routes/configurations of a track.
@@ -48,6 +51,7 @@ create table if not exists wf1.vehicles (
 alter table wf1.vehicles add column if not exists image_url text;
 alter table wf1.track_variations add column if not exists route jsonb;
 alter table wf1.track_variations add column if not exists terrain jsonb;
+alter table wf1.tracks add column if not exists palette jsonb;
 
 -- Goals: per-user lap-time goal and notes for a track variation.
 create table if not exists wf1.goals (
