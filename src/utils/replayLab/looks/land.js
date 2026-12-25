@@ -8,6 +8,7 @@ import { TERRAIN_SURFACES } from '../../raceReplay.js'
 import { roadGeometry, skirtGeometry, finishLine, paintMaterial, badges, boxCarGeometry, carMeshes, carTones, eventRings, resetArcs, together } from '../labKit.js'
 import { roadRows, onSurface, lerpPoint, SURFACE_STEP_METERS } from '../labData.js'
 import { acrossLimits, racingLine } from '../racingLine.js'
+import { carGeometryByName } from '../carModels.js'
 
 const GRID_CELLS = 48                // terrain cells per side: big enough that each facet shows
 const REAL_GRID_CELLS = 160          // with the game's own land: finer, so its berms and jumps by the road show without zigzags
@@ -701,8 +702,16 @@ export default {
   },
 }
 
-// the cars for a land: the toy saloons, at least CAR_MIN_PIXELS long; tone as carMeshes'. -> carMeshes' update
-export const landCars = (ctx, tone) => carMeshes(ctx, boxCarGeometry(), () => new THREE.MeshLambertMaterial(), tone, { minPx: CAR_MIN_PIXELS })
+// the cars for a land: each racer's own vehicle model (the toy saloon for a car with none), at least CAR_MIN_PIXELS
+// long; tone as carMeshes'. Racers in the same car share one geometry. -> carMeshes' update
+export function landCars(ctx, tone) {
+  const geometries = new Map()
+  const geometryOf = name => {
+    if (!geometries.has(name)) geometries.set(name, carGeometryByName(name) ?? boxCarGeometry())
+    return geometries.get(name)
+  }
+  return carMeshes(ctx, racer => geometryOf(racer.car), () => new THREE.MeshLambertMaterial(), tone, { minPx: CAR_MIN_PIXELS })
+}
 
 // Light the scene and lay the land, the road on it and its white edge lines (no finish line, no cars): the scenery
 // the race replay page draws too. -> the road's color, for car tones that stand off it

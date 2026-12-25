@@ -587,12 +587,14 @@ export function resetArcs(ctx, { color }) {
 }
 
 // One mesh per racer of `geometry`, sat on the ground at its car each frame and colored by tone(racer, focus); a car
-// the game has just reset is see-through. material: () => a material, one per car.
+// the game has just reset is see-through. material: () => a material, one per car. geometry: one for every car, or
+// racer => that racer's own.
 export function carMeshes(ctx, geometry, material, tone, { minPx = 16, lengthMeters = CAR_LENGTH_METERS, castShadow = false, order = 5 } = {}) {
-  const cars = ctx.lab.racers.map(() => {
-    const car = new THREE.Mesh(geometry, material())
+  const geometryOf = typeof geometry === 'function' ? geometry : () => geometry
+  const cars = ctx.lab.racers.map(racer => {
+    const car = new THREE.Mesh(geometryOf(racer), material())
     car.material.transparent = true
-    car.material.vertexColors = geometry.hasAttribute('color')   // a car's parts shaded, the racer's tone over them
+    car.material.vertexColors = car.geometry.hasAttribute('color')   // a car's parts shaded, the racer's tone over them
     car.castShadow = castShadow
     car.renderOrder = order
     ctx.scene.add(car)
