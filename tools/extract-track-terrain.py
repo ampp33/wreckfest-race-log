@@ -92,7 +92,7 @@ EDGE_RANGE_CELLS = 2.5       # distances saved between -this and this many cells
 DISTANCE_DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"   # a distance: two of these, 0..1295 across the range
 BISECT_STEPS = 12            # halvings of a grid side to find where an edge crosses it (a 3 m side: under 1 mm)
 
-AREA_RADII = 1.3             # the grid reaches this many road radii from the road's middle (the lab's Land: 1.25)
+AREA_RADII = 1.3             # the grid reaches this many road radii from the road's middle (the replay's land: 1.25)
 GRID_POINTS = 385            # points per side at most (fine enough for jumps' lips: Dirt Devil's rise 1 m in 4 m) ...
 MIN_CELL_METERS = 2.0        # ... unless that makes cells smaller than this
 DECIMETERS_PER_METER = 10

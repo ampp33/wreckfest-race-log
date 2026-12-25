@@ -6,7 +6,7 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { DRAFTS as CAR_MODELS } from './cars/index.js'
 
-// Same scheme as labKit's boxCarGeometry: one merged geometry per car, its parts' shades as vertex colors that the
+// Same scheme as scene.js's boxCarGeometry: one merged geometry per car, its parts' shades as vertex colors that the
 // racer's tone tints; nose toward +z, wheels on y = 0. The racer's tone multiplies the vertex shades (`body` is
 // white, so it shows the racer's color as-is; nothing can come out lighter than the body).
 export const SHADES = {
@@ -153,7 +153,8 @@ export const STYLES = {
 // the workbench's cars.json); a style here has the same shape as an entry in STYLES. Every vehicle has its own
 // hand-built model in cars/, so all of them are here.
 export const CUSTOM = Object.fromEntries(CAR_MODELS.map(model => [model.code, model.style]))
-const MODEL_BY_NAME = new Map(CAR_MODELS.map(model => [model.name, model]))
+// keyed lower-case: other players' cars arrive with their own casing ("Hammerhead Rs" for Hammerhead RS)
+const MODEL_BY_NAME = new Map(CAR_MODELS.map(model => [model.name.toLowerCase(), model]))
 
 const box = (sizeX, sizeY, sizeZ, x, y, z) => new THREE.BoxGeometry(sizeX, sizeY, sizeZ).translate(x, y, z)
 
@@ -358,7 +359,7 @@ export function carSize(car) {
 // the merged geometry of a vehicle by its in-game display name (a replay racer's `car`), at its model's own size;
 // null for a name with no model
 export function carGeometryByName(name) {
-  const model = MODEL_BY_NAME.get(name)
+  const model = MODEL_BY_NAME.get(name?.toLowerCase())
   return model ? carGeometry({ code: model.code, extras: model.extras ?? [] }) : null
 }
 

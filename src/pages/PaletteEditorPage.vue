@@ -76,7 +76,7 @@
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { getTrackPalettes, getTrackSurfaces } from '../services/trackService.js'
-import { SURFACE_COLORS, SHADES } from '../utils/replayLab/looks/land.js'
+import { SURFACE_COLORS, SHADES } from '../utils/replay/land.js'
 import { TERRAIN_SURFACES } from '../utils/raceReplay.js'
 import { TRACK_OVERHEADS, OVERHEAD_TURNS } from './paletteEditor/trackOverheads.js'
 

@@ -1,15 +1,17 @@
 // The race replay's 3D track map, drawn by deck.gl (WebGL): the paths go to the GPU once (again only when what's shown
 // changes), so moving the camera just changes the view. What's small and changes every frame -- the cars and their
 // labels, the start/finish strip and its badges, the hover and chart rings -- is drawn on a 2D canvas laid over it,
-// placed with deck.gl's own camera after each frame it renders. Under it all, when the race has its track's road, the
-// land around it (replayLand.js, three.js, through the same camera): the land, the road and, in the cars scene, the
-// cars themselves in place of the dots and lines.
+// placed with deck.gl's own camera after each frame it renders. Under it all, when the race has its track's road and
+// land, the land around it (replayLand.js, three.js, through the same camera): the land, the road and, in the cars
+// scene, the cars themselves in place of the dots and lines. A track without them (a custom one) gets no track drawn.
 //
 // createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onLineJump }) -> { draw, zoomBy, setMode, reset, dispose }:
 //   view()  -> what to draw, read fresh on every draw: { race, t, focus, compare, spotlight (a slot to magnify), traceMode, inactivePaths, allLaps, highlightAll, scaleMax,
 //              hiddenLines, hiddenDots, labeled, hover, chartMarks: [{ ri, tt, color }], elevation, fmtSpeed (km/h -> text),
 //              slipApprox (racer -> whether its slip is only an estimate), area: { cx, cy, w, h },
-//              scene: 'cars' (3D cars on the land, no lines or dots) or 'path' (the lines and dots on it), dark }.
+//              scene: 'cars' (3D cars on the land, no lines or dots) or 'path' (the lines and dots on it), dark,
+//              playing (the replay is playing: the lines and reset markers can't be hovered, tapped or double-clicked
+//              then, which spares a picking pass on every mouse move; the dots still hover) }.
 //              Because draw() reads it, wrapping draw() in a Vue watchEffect redraws whenever any of it changes.
 //   onHover(hit, x, y) -> called with { ri, tt } (racer index, exact time) under the mouse, or null: a moment on a
 //              line, or in the cars scene a car (at the replay's time).
@@ -21,8 +23,8 @@
 // Up / Down tilt and + / - zoom when the map has focus (Left / Right are the page's 5 s skip).
 // Colors come from the canvas's CSS custom properties (--s1, --ramp-lo, ...), so the page's tokens rule.
 import { Deck, OrbitView, OrbitViewport } from '@deck.gl/core'
-import { PathLayer, ScatterplotLayer, SolidPolygonLayer, TextLayer } from '@deck.gl/layers'
-import { SUB, at, hasPos, maxSlip, fmtDrift, traceValue, gearTxt, carTxt, clamp, median, lapCrossings } from './raceReplay.js'
+import { PathLayer, ScatterplotLayer, TextLayer } from '@deck.gl/layers'
+import { SUB, at, poseAt, lapAt, hasPos, maxSlip, fmtDrift, traceValue, gearTxt, carTxt, clamp, median, lapCrossings } from './raceReplay.js'
 import { createReplayLand } from './replayLand.js'
 import flagSvg from '../assets/icons/flag.svg?raw'
 
@@ -153,14 +155,14 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     return value
   }
   // the land under the map, on its own canvas behind deck's; without it (no WebGL for a second context) the map is
-  // drawn as it was before the land, its own road and all
+  // drawn without a track, as for a custom one
   const under = document.createElement('canvas')
   under.setAttribute('aria-hidden', 'true')
   under.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none'
   canvas.before(under)
   let land = null
   try { land = createReplayLand(under) } catch (err) { console.error(err); under.remove() }
-  let landShown = false   // the land is drawn this race (it has its road)
+  let landShown = false   // the land is drawn this race (it has its road and land)
   const carsScene = v => landShown && v.scene === 'cars'
 
   let race = null, elevation = 1, finish = null, finishBadges = []   // badges: [[x, y]] on screen, for hover
@@ -169,8 +171,9 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
   let hoveredMark = null   // the reset marker under the mouse (markKey), grown the same way
   const markKey = m => `${m.ri}:${m.tt}:${m.landing}`
   let mode = 'free', viewState = null, baseZoom = 0, lastV = null
-  let grayKey = '', grayRuns = [], lapKey = '', lapRuns = [], borderRuns = [], resetMarks = []
-  let roadFor = null, roadElevation = null, roadSafe = [], roadRace = [], roadEdges = [], roadSides = []   // rebuilt per race and elevation
+  let grayInputs = null, grayRuns = [], lapInputs = null, lapRuns = [], borderRuns = [], resetMarks = []   // see layers
+  const sameInputs = (now, before) => before != null && now.every((input, k) => input === before[k])
+  let markViewport = null, markViewCount = 0   // the viewport the reset markers were last sized for (see markers)
 
   // world position: elevation exaggerated, z flipped (the game is left-handed: unflipped, the track renders mirrored)
   const pos = (x, y, z) => [x, y * elevation, -z]
@@ -185,25 +188,26 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
   }
 
   // ---------------------------------------------------------------- camera
-  const CHASE_TILT = 17, CHASE_ZOOM = Math.log2(6)   // degrees above the road; zoomed in 6x
+  const MAX_ZOOM = Math.log2(40)                       // the closest any camera goes: 40x the whole track's view
+  const CHASE_TILT = 17, CHASE_ZOOM = Math.log2(32)   // degrees above the road; nearly as close as it goes
   function homeView(v) {
     const b = v.race.bounds
     baseZoom = Math.log2(Math.min(v.area.w, v.area.h) / (2.15 * b.rad))
     return {
       target: pos(b.cx, b.cy, b.cz), rotationOrbit: 0, rotationX: mode === 'chase' ? CHASE_TILT : 57,
       zoom: baseZoom + (mode === 'chase' ? CHASE_ZOOM : 0),
-      minZoom: baseZoom + Math.log2(0.3), maxZoom: baseZoom + Math.log2(40), minRotationX: 3, maxRotationX: 89,
+      minZoom: baseZoom + Math.log2(0.3), maxZoom: baseZoom + MAX_ZOOM, minRotationX: 3, maxRotationX: 89,
     }
   }
   // follow / chase: center on the focus car; chase also turns to its direction of travel (over a 2 s window)
   function aim(vs) {
     const v = lastV, F = v && v.race.racers.find(r => r.slot === v.focus)
     if (mode === 'free' || !F) return vs
-    const s = at(v.race, F, v.t)
+    const s = poseAt(v.race, F, v.t)
     if (!hasPos(s)) return vs
     vs = { ...vs, target: pos(s.x, s.y, s.z) }
     if (mode !== 'chase') return vs
-    const a = at(v.race, F, Math.max(0, v.t - 1)), b = at(v.race, F, Math.min(v.race.end, v.t + 1))
+    const a = poseAt(v.race, F, Math.max(0, v.t - 1)), b = poseAt(v.race, F, Math.min(v.race.end, v.t + 1))
     if (a && b && Math.hypot(b.x - a.x, b.z - a.z) > 0.5) vs.rotationOrbit = Math.atan2(b.x - a.x, b.z - a.z) * DEG
     return vs
   }
@@ -239,10 +243,19 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
 
   // The moment under a picked line: the closest spot on its run on screen, between points, not just at them. The run
   // has SUB points a second, so a spot `along` (0..1) of the way through segment k is (start + k + along) / SUB samples in.
+  // Each run's points on screen, kept while the view stays the same (deck makes a new viewport whenever it changes), so
+  // a mouse moving along a line doesn't project its whole path again at every step.
+  let screenRuns = { viewport: null, runs: new WeakMap() }
+  function onScreen(run, viewport) {
+    if (screenRuns.viewport !== viewport) screenRuns = { viewport, runs: new WeakMap() }
+    let screen = screenRuns.runs.get(run)
+    if (!screen) screenRuns.runs.set(run, screen = run.path.map(p => viewport.project(p)))
+    return screen
+  }
   function hitOf(info) {
     const run = info.object
     if (!run?.path || !lastV) return null
-    const screen = run.path.map(p => info.viewport.project(p))
+    const screen = onScreen(run, info.viewport)
     let bestSegment = 0, bestAlong = 0, bestDistance = Infinity
     for (let k = 0; k + 1 < screen.length; k++) {
       const [ax, ay] = screen[k], [bx, by] = screen[k + 1]
@@ -255,6 +268,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     return { ri: run.ri, tt: T[i] + (samples - i) * ((T[i + 1] ?? T[i]) - T[i]) }
   }
   // a car's dot under the pointer is that racer now; it sits over the lines, so it wins over them
+  // (while the replay plays only the dots count: no line or marker is pickable then, see `pickable` in layers)
   function dotOrLine(info) {
     const dot = lastV && dots.findLast(d => Math.hypot(info.x - d.x, info.y - d.y) <= d.rad)
     const slot = dot ? lastV.race.racers[dot.ri].slot : null
@@ -294,15 +308,18 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     markFrame = moving ? requestAnimationFrame(stepMarks) : 0
   }
 
-  // In the cars scene: the car within CAR_PICK_PX of a screen point (the nearest), at the replay's time, or null.
+  // In the cars scene, at the replay's time: the car drawn at a screen point, else the nearest within CAR_PICK_PX of it (a
+  // far car is small), or null.
   const CAR_PICK_PX = 22
   function carHit(x, y) {
     const v = lastV
     if (!v?.race || !carsScene(v)) return null
+    const drawn = land.carAt(x, y)
+    if (drawn != null) return { ri: drawn, tt: v.t }
     let best = null, bestDistance = CAR_PICK_PX
     v.race.racers.forEach((racer, ri) => {
       if (v.hiddenDots?.has(racer.slot)) return
-      const sample = at(v.race, racer, v.t), p = hasPos(sample) && toScreen(sample.x, sample.y, sample.z)
+      const sample = poseAt(v.race, racer, v.t), p = hasPos(sample) && toScreen(sample.x, sample.y, sample.z)
       const distance = p ? Math.hypot(p[0] - x, p[1] - y) : Infinity
       if (distance < bestDistance) { best = { ri, tt: v.t }; bestDistance = distance }
     })
@@ -419,7 +436,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
   // its end is the plugin's sample exactly at the line (time into lap 0), so the lap starts and ends on the line.
   function onLapPoint(v, racer) {
     if (v.highlightAll) return () => true
-    const lap = at(v.race, racer, v.t)?.lap, rows = racer.rows
+    const lap = lapAt(v.race, racer, v.t), rows = racer.rows
     const on = i => rows[i]?.lap === lap || (rows[i + 1]?.lap === lap && rows[i + 1].lap_time_ms !== 0)
     return j => (j > 0 && on(Math.floor((j - 1) / SUB))) || on(Math.floor(j / SUB))
   }
@@ -427,146 +444,40 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
   // the dashed ground ring under the track, for a sense of the plane while rotating: RING_DASHES dashes, each 60% of its
   // stretch of the circle
   const RING_DASHES = 64
-  // the road's opacities (0-255) in the page's --road color: clear to see, but see-through so the racers' lines on it
-  // stay what stands out
-  const ROAD_ALPHA = 255, ROAD_RACE_ALPHA = 0, ROAD_EDGE_ALPHA = 255   // trial: solid road, no race-area shade on it
   function groundRing(b) {
     const ringAt = a => { const ang = (a / RING_DASHES) * 2 * Math.PI; return pos(b.cx + Math.cos(ang) * b.rad * 1.08, b.cy - 2, b.cz + Math.sin(ang) * b.rad * 1.08) }
     return Array.from({ length: RING_DASHES }, (_, k) => ({ path: [ringAt(k), ringAt(k + 0.6)] }))
   }
-
-  // The road hides the racers' lines that pass under it (seen from below, or under a bridge): it's depth-tested and
-  // the lines are tested against it. It's seated at the lowest car path over it (raceReplay's seatRoad) and drawn
-  // ROAD_SINK meters lower (on screen, at any elevation), so those lowest lines lie just on top of it, not in it.
-  const ROAD_SINK = 0.3
-  const roadPos = p => { const w = pos(p.x, p.y, p.z); w[1] -= ROAD_SINK; return w }
-
-  // The track's road from its route (race.road): per sector, the quad from its line across the road to the next
-  // sector's (the last back to the first on a loop), for the safe area or the race area; and the safe area's edges.
-  function roadQuads(road, area) {
-    return road.flatMap(route => {
-      const lines = route[area], count = route.loop ? lines.length : lines.length - 1
-      return Array.from({ length: count }, (_, s) => {
-        const a = lines[s], b = lines[(s + 1) % lines.length]
-        return { polygon: [a.left, a.right, b.right, b.left].map(roadPos) }
-      })
-    })
-  }
-  // Where routes meet (a branch leaving the main loop and rejoining it) each one's road runs over the other's: the
-  // stretches of an edge that lie on another route's road are left out, so the roads read as one with a fork in it.
-  // Each run is a list of route points (meters), cut where it crosses onto another road.
-  const JOIN_MARGIN = 0.3   // meters inside another road's edges a point must be to count as on it
-  const JOIN_HEIGHT = 3     // meters apart two roads can be in height and still be one surface (not a bridge over it)
-  const JOIN_STEPS = 10     // halvings to find where an edge crosses onto another road
-  const lerpPoint = (p, q, f) => ({ x: p.x + (q.x - p.x) * f, y: p.y + (q.y - p.y) * f, z: p.z + (q.z - p.z) * f })
-  const turn = (a, b, c) => (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x)
-  // each stretch of a route's road between two lines across it: its corners (left, right, next right, next left),
-  // which way they wind, and its box (x, z) padded by JOIN_MARGIN, to skip the far ones fast
-  const quadsOfRoute = route => {
-    const lines = route.safe, count = route.loop ? lines.length : lines.length - 1
-    return Array.from({ length: count }, (_, s) => {
-      const a = lines[s], b = lines[(s + 1) % lines.length], corners = [a.left, a.right, b.right, b.left]
-      const xs = corners.map(c => c.x), zs = corners.map(c => c.z)
-      return { corners, y: corners.reduce((sum, c) => sum + c.y, 0) / 4,
-               winding: Math.sign(turn(a.left, a.right, b.right) + turn(a.left, b.right, b.left)) || 1,
-               minX: Math.min(...xs) - JOIN_MARGIN, maxX: Math.max(...xs) + JOIN_MARGIN,
-               minZ: Math.min(...zs) - JOIN_MARGIN, maxZ: Math.max(...zs) + JOIN_MARGIN }
-    })
-  }
-  // Is p at least `margin` meters inside the quad's road edges (the lines across the road, shared with the next
-  // stretch, always count as inside, or a point on one would fall between two stretches), and at its height?
-  const ROAD_EDGE_SIDES = [1, 3]   // corners k -> k + 1 along the road's right edge and back along its left
-  function inQuad(q, p, margin) {
-    if (p.x < q.minX || p.x > q.maxX || p.z < q.minZ || p.z > q.maxZ || Math.abs(p.y - q.y) > JOIN_HEIGHT) return false
-    return q.corners.every((a, k) => {
-      const b = q.corners[(k + 1) % 4], length = Math.hypot(b.x - a.x, b.z - a.z)
-      const need = ROAD_EDGE_SIDES.includes(k) ? margin : -JOIN_MARGIN
-      return length === 0 || (q.winding * turn(a, b, p)) / length >= need
-    })
-  }
-  function edgeRuns(road) {
-    const quads = road.map(quadsOfRoute)
-    const onOther = (ri, p, margin) => quads.some((qs, rj) => rj !== ri && qs.some(q => inQuad(q, p, margin)))
-    // the point between p (off other roads) and q (on one) where the edge crosses
-    const crossing = (ri, p, q) => {
-      let lo = 0, hi = 1
-      for (let k = 0; k < JOIN_STEPS; k++) { const mid = (lo + hi) / 2; if (onOther(ri, lerpPoint(p, q, mid), JOIN_MARGIN)) hi = mid; else lo = mid }
-      return lerpPoint(p, q, lo)
-    }
-    return road.flatMap((route, ri) => ['left', 'right'].flatMap(side => {
-      const points = route.safe.map(line => line[side])
-      if (route.loop) points.push(points[0])
-      if (road.length === 1) return [points]
-      const runs = []
-      let run = null
-      points.forEach((p, k) => {
-        const prev = points[k - 1]
-        if (onOther(ri, p, JOIN_MARGIN)) {
-          if (run) { run.push(crossing(ri, prev, p)); run = null }
-          return
-        }
-        if (!run) runs.push(run = k > 0 ? [crossing(ri, p, prev)] : [])
-        run.push(p)
-      })
-      return runs.filter(r => r.length > 1)
-    }))
-  }
-  function roadEdgesOf(road) {
-    return edgeRuns(road).map(run => ({ path: run.map(roadPos) }))
-  }
-  // The road's thickness, so it reads as a slab and not a sheet seen edge-on: a wall ROAD_THICKNESS meters deep (on
-  // screen, at any elevation) down each edge of the drivable area, and across each end of a route that isn't a loop;
-  // and a bottom, closing it, so a stretch of road seen from below (a bank raised above the camera by the elevation
-  // exaggeration) shows its underside rather than both walls and the top through the open slab.
-  const ROAD_THICKNESS = 2
   // reset markers: the ring's radius and its R's size (pixels), and the least of that they're drawn at on screen
+  // (never past their own size, so never bigger than a car's dot, 11px)
   const MARK_RADIUS = 10, MARK_TEXT = 13, MARK_MIN_SCALE = 0.75
-  const MARK_ZOOM_GROWTH = 0.15, MARK_MAX_GROWTH = 1.6   // free view: size added per zoom doubling past home, and the most
   const MARK_HOVER_SCALE = 1.6   // a hovered marker's size
-  function roadSidesOf(road) {
-    const below = p => { const w = roadPos(p); w[1] -= ROAD_THICKNESS; return w }
-    const wall = (p, q) => ({ polygon: [roadPos(p), roadPos(q), below(q), below(p)] })
-    // the walls follow the edges where they show (edgeRuns); an end on another route's road (a branch rejoining it)
-    // gets no wall across it
-    const sides = edgeRuns(road).flatMap(run => run.slice(1).map((q, k) => wall(run[k], q)))
-    const quads = road.map(quadsOfRoute)
-    const endShows = (ri, line) => !quads.some((qs, rj) => rj !== ri && qs.some(q => inQuad(q, lerpPoint(line.left, line.right, 0.5), -JOIN_MARGIN)))
-    return [...sides, ...road.flatMap((route, ri) => {
-      const lines = route.safe, count = route.loop ? lines.length : lines.length - 1
-      const ends = route.loop ? [] : [lines[0], lines.at(-1)].filter(line => endShows(ri, line)).map(line => wall(line.left, line.right))
-      const bottom = Array.from({ length: count }, (_, s) => {
-        const a = lines[s], b = lines[(s + 1) % lines.length]
-        return { polygon: [a.left, a.right, b.right, b.left].map(below), bottom: true }
-      })
-      return [...ends, ...bottom]
-    })]
-  }
 
+  // the cars scene's layers: none, always this same list, so deck doesn't take it for a change of layers every frame
+  const NO_LAYERS = []
   function layers(v) {
-    if (carsScene(v)) return []   // the cars scene has no lines or dots: nothing below is needed
+    if (carsScene(v)) return NO_LAYERS   // the cars scene has no lines or dots: nothing below is needed
     const racers = v.race.racers
-    if (v.race !== roadFor || v.elevation !== roadElevation) {
-      roadFor = v.race; roadElevation = v.elevation
-      const road = v.race.road?.routes ?? []
-      roadSafe = roadQuads(road, 'safe'); roadRace = roadQuads(road, 'race'); roadEdges = roadEdgesOf(road); roadSides = roadSidesOf(road)
-    }
     // a racer's lines show unless hidden by the viewer, or the racer has quit by the replay time
     const quitBy = r => r.quitAt != null && v.t >= r.quitAt
     const shown = r => !v.hiddenLines.has(r.slot) && !quitBy(r)
     const ci = racers.findIndex(r => r.slot === v.compare), fi = racers.findIndex(r => r.slot === v.focus)
-    // gray paths: rebuilt (and re-sent to the GPU) only when what's shown changes, not every frame
-    const gk = [v.race.end, v.elevation, v.focus, v.compare, v.inactivePaths, v.allLaps, v.highlightAll, [...v.hiddenLines],
-                racers.filter(quitBy).map(r => r.slot)].join('|')
-    if (gk !== grayKey) {
-      grayKey = gk
+    // Gray paths: rebuilt (and re-sent to the GPU) only when what's shown changes, not every frame. Its inputs are
+    // compared one by one each frame (no key strings built); who has quit is told by how many have, as racers quit in
+    // time order.
+    const quitCount = racers.reduce((count, r) => count + (quitBy(r) ? 1 : 0), 0)
+    const gray = [v.race, v.elevation, v.focus, v.compare, v.inactivePaths, v.allLaps, v.highlightAll, [...v.hiddenLines].join(), quitCount]
+    const grayChanged = !sameInputs(gray, grayInputs)
+    if (grayChanged) {
+      grayInputs = gray
       grayRuns = racers.flatMap((r, ri) => (shown(r) && wholePath(v, r) ? runsOf(r, ri) : []))
     }
     // colored laps (compare first and wider, then focus on top and narrower, so the compare line rims the focus where
     // they overlap): rebuilt when a lap changes or the coloring does
-    const lapOf = ri => (ri >= 0 ? at(v.race, racers[ri], v.t)?.lap : null)
-    const lk = [gk, lapOf(ci), lapOf(fi), v.traceMode, v.scaleMax, token('--ramp-hi'), token('--ramp2-hi')].join('|')
-    if (lk !== lapKey) {
-      lapKey = lk
+    const lapOf = ri => (ri >= 0 ? lapAt(v.race, racers[ri], v.t) : null)
+    const lap = [lapOf(ci), lapOf(fi), v.traceMode, v.scaleMax, token('--ramp-hi'), token('--ramp2-hi')]
+    if (grayChanged || !sameInputs(lap, lapInputs)) {
+      lapInputs = lap
       const laps = [[ci, '--ramp2-lo', '--ramp2-hi', 8], [fi, '--ramp-lo', '--ramp-hi', 6]].filter(([ri]) => ri >= 0 && shown(racers[ri]))
       lapRuns = laps.flatMap(([ri, lo, hi, width]) => {
         const racer = racers[ri], lo4 = rgba(token(lo)), hi4 = rgba(token(hi))
@@ -599,13 +510,17 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     const line = (id, data, props) => new PathLayer({
       id, data, getPath: d => d.path, widthUnits: 'pixels', jointRounded: true, capRounded: true,
       billboard: true,                       // each line faces the camera, so it keeps its width from any angle
-      // painted in layer order (no depth written, so lines don't hide each other), but hidden behind the road
+      // painted in layer order (no depth written, so lines don't hide each other)
       parameters: { depthCompare: 'less-equal', depthWriteEnabled: false },
       ...props,
     })
     // a racer's line: its widths scaled with zoom (lineScale), never under a pixel
     const scale = lineScale()
     const racerLine = (id, data, props) => line(id, data, { widthScale: scale, widthMinPixels: 1, ...props })
+    // While the replay plays nothing deck draws is pickable: lines and markers don't hover then (dotOrLine), and with no
+    // pickable layer deck skips its picking pass on every mouse move (redrawing every path to find the one under the
+    // pointer) while still reporting the pointer, so the dots, drawn on the overlay, keep hovering.
+    const pickable = !v.playing
     const grid = rgba(token('--grid')), other = rgba(token('--other')), bg = rgba(token('--bg')), onOther = rgba(token('--on-other'))
     // Reset markers, each racer's on top of their own line (which ends at the marker's edge, not across the R) and
     // under every line drawn after it: where the car was taken from, a hollow ring with a gray R; where it was put back,
@@ -613,13 +528,17 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     // deck.gl draws a billboard's pixel size true only at the camera's focal distance (the orbit's center), scaled by
     // that over the marker's own depth: from the low follow and chase cameras, a marker down the track (2-3x deeper
     // than the car the camera orbits) shrinks to a speck. The shrink with depth is kept, but each marker is grown back
-    // to at least MARK_MIN_SCALE of its size. In the free view they also grow a little as it zooms in past the home view
-    // (MARK_ZOOM_GROWTH per doubling, up to MARK_MAX_GROWTH), so they keep up with the road and lines growing around them.
+    // to at least MARK_MIN_SCALE of its size; one nearer than the center, which deck grows, is held to its own size.
     const vp = deck.getViewports()[0], m = vp?.viewProjectionMatrix
-    const growth = mode === 'free' && viewState ? clamp(1 + MARK_ZOOM_GROWTH * (viewState.zoom - baseZoom), 1, MARK_MAX_GROWTH) : 1
-    const depthScale = p => Math.max(1, MARK_MIN_SCALE * (m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15]) / vp.focalDistance)
-    const markScale = p => growth * (m ? depthScale(p) : 1)
-    const viewKey = m ? m.join() + growth : ''
+    const depthScale = p => {
+      const depth = (m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15]) / vp.focalDistance
+      return Math.min(Math.max(1, MARK_MIN_SCALE * depth), depth)   // shown between MARK_MIN_SCALE and 1 of its size
+    }
+    const markScale = p => (m ? depthScale(p) : 1)
+    // the marker sizes follow the view: deck makes a new viewport whenever the view changes, so a count of those stands
+    // for it (instead of the whole matrix as text)
+    if (vp !== markViewport) { markViewport = vp; markViewCount++ }
+    const viewKey = markViewCount
     // the hovered marker grows like a hovered car's dot (stepMarks)
     const grown = d => markGrowth.get(markKey(d)) ?? 1
     const growthKey = [...markGrowth].join()
@@ -627,7 +546,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
       new ScatterplotLayer({
         id: `${id}-dots`, data, getPosition: d => d.p, radiusUnits: 'pixels', getRadius: d => MARK_RADIUS * markScale(d.p) * grown(d), billboard: true,
         getFillColor: d => (d.landing ? other : bg), stroked: true, getLineColor: other, lineWidthUnits: 'pixels', getLineWidth: 2,
-        pickable: true, parameters: { depthCompare: 'always' },
+        pickable, parameters: { depthCompare: 'always' },
         updateTriggers: { getFillColor: [other, bg], getRadius: [viewKey, growthKey] },
       }),
       new TextLayer({
@@ -636,43 +555,27 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
         updateTriggers: { getColor: [other, onOther], getSize: [viewKey, growthKey] },
       }),
     ]
-    // the road: quads across it, triangulated in 3D (the map's up is y, so a flat 2D triangulation would see each quad
-    // edge-on), writing depth so it hides the lines under it (see ROAD_SINK)
-    const roadColor = rgba(token('--road'))
-    // the road's walls and bottom: its color darkened, the bottom most, so the slab's top, sides and underside read apart
-    const ROAD_SIDE_SHADE = 0.7, ROAD_BOTTOM_SHADE = 0.25
-    const shade = f => roadColor.map((c, i) => (i < 3 ? Math.round(c * f) : 255))
-    const roadSideColor = shade(ROAD_SIDE_SHADE), roadBottomColor = shade(ROAD_BOTTOM_SHADE)
-    const roadArea = (id, data, color) => new SolidPolygonLayer({
-      id, data, getPolygon: d => d.polygon, getFillColor: color, _full3d: true, material: false,
-      parameters: { depthCompare: 'less-equal', depthWriteEnabled: true }, updateTriggers: { getFillColor: [roadColor.join()] },
-    })
     const marksOf = ri => resetMarks.filter(m => m.ri === ri)
     const lapRunsOf = ri => lapRuns.filter(run => run.ri === ri)
-    // on the land, the land draws the road (and there's no plane to ring)
+    // on the land, the land is the ground; a track without one (a custom track) gets a ring for the plane instead
     if (landShown) return racerLines()
     return [
       // the ring: the page's ink a little stronger than its --line rules (.3 vs .18)
       line('ground-ring', groundRing(v.race.bounds), { getColor: rgba(token('--line')).with(3, 77), getWidth: 1, capRounded: false }),
-      // the road under everything else: the drivable (safe) area, the race area a shade darker inside it, and edges
-      roadArea('road-sides', roadSides, d => (d.bottom ? roadBottomColor : roadSideColor)),
-      roadArea('road-safe', roadSafe, roadColor.with(3, ROAD_ALPHA)),
-      roadArea('road-race', roadRace, roadColor.with(3, ROAD_RACE_ALPHA)),
-      line('road-edges', roadEdges, { getColor: roadColor.with(3, ROAD_EDGE_ALPHA), getWidth: 1.5, updateTriggers: { getColor: [roadColor.join()] } }),
       ...racerLines(),
     ]
     // shortcut: no drop shadow under the colored laps (a translucent wide line darkens wherever it overlaps itself on
     // the GPU); add one as a separate soft-edged layer if it's missed
     function racerLines() { return [
-      racerLine('gray-band', grayRuns, { getColor: grid, getWidth: 14, pickable: true }),
-      racerLine('lap-border', borderRuns, { getColor: grid, getWidth: 14, pickable: true }),
+      racerLine('gray-band', grayRuns, { getColor: grid, getWidth: 14, pickable }),
+      racerLine('lap-border', borderRuns, { getColor: grid, getWidth: 14, pickable }),
       racerLine('gray-line', grayRuns, { getColor: rgba(token('--other')), getWidth: 2.5 }),
       ...markers('reset-others', resetMarks.filter(m => m.ri !== ci && m.ri !== fi)),
       // both casings first, so the compare lap (wider) still rims the focus lap where they overlap
       racerLine('lap-casing', lapRuns, { getColor: bg, getWidth: d => d.width + 3 }),
-      racerLine('lap-compare', lapRunsOf(ci), { getColor: d => d.colors, getWidth: d => d.width, pickable: true }),
+      racerLine('lap-compare', lapRunsOf(ci), { getColor: d => d.colors, getWidth: d => d.width, pickable }),
       ...markers('reset-compare', marksOf(ci)),
-      racerLine('lap-focus', lapRunsOf(fi), { getColor: d => d.colors, getWidth: d => d.width, pickable: true }),
+      racerLine('lap-focus', lapRunsOf(fi), { getColor: d => d.colors, getWidth: d => d.width, pickable }),
       ...markers('reset-focus', marksOf(fi)),
     ] }
   }
@@ -827,7 +730,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
 
   // a ring where a racer was at a moment: the hovered one in ink, a chart's in its racer's color on a halo
   function ring(v, ri, tt, color, halo) {
-    const sample = at(v.race, v.race.racers[ri], tt), p = hasPos(sample) && toScreen(sample.x, sample.y, sample.z)
+    const sample = poseAt(v.race, v.race.racers[ri], tt), p = hasPos(sample) && toScreen(sample.x, sample.y, sample.z)
     if (!p) return
     ctx.beginPath()
     ctx.arc(p[0], p[1], 9, 0, 7)
@@ -849,12 +752,13 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     dots = []
     const v = lastV
     if (landShown) {
-      land.render(deck.getViewports()[0], { t: v.t, focus: v.focus, compare: v.compare, hidden: v.hiddenDots, cars: v.scene === 'cars' })
+      land.render(deck.getViewports()[0], { t: v.t, focus: v.focus, compare: v.compare, hidden: v.hiddenDots, cars: v.scene === 'cars', outlined: v.hover?.ri ?? null })
     }
     if (!v?.race || !deck.getViewports()[0]) return
     ctx.lineJoin = ctx.lineCap = 'round'
     drawFinish()
-    if (v.hover && !hoveredMark) ring(v, v.hover.ri, v.hover.tt, token('--fg'), false)   // a marker is its own mark
+    // a marker is its own mark, and a hovered car in the cars scene has its outline (replayLand)
+    if (v.hover && !hoveredMark && !carsScene(v)) ring(v, v.hover.ri, v.hover.tt, token('--fg'), false)
     for (const m of v.chartMarks ?? []) ring(v, m.ri, m.tt, token(m.color), true)
     // cars, focus and compare last so they sit on top
     const colors = { ground: token('--bg'), fg: token('--fg'), muted: token('--muted'), accent: token('--accent'), other: token('--other'), font: token('--body') }
@@ -872,22 +776,25 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     if (!v.race) { landShown = false; land?.hide(); deck.setProps({ layers: [] }); drawOverlay(); return }
     elevation = v.elevation
     setPadding(v.area)
-    landShown = !!(land && v.race.road)
+    landShown = !!(land && v.race.road && v.race.terrain)
     if (landShown) land.show({ race: v.race, elevation: v.elevation, dark: v.dark })
     else land?.hide()
     if (v.race !== race) {   // a new race: fresh camera on its track
       race = v.race
       finish = finishLine(v.race)
-      grayKey = lapKey = ''
+      grayInputs = lapInputs = null
       setView(homeView(v))
     } else if (mode !== 'free') {
       setView(viewState)   // follow / chase: the car moved
     }
     deck.setProps({ layers: layers(v) })
     // One render per change, deck's now: its onAfterRender draws the land and the overlay through the same camera (the
-    // cars move every frame). Drawing them here as well drew the land twice whenever deck also redrew on its own.
-    if (deck.isInitialized) deck.redraw('replay frame')
-    else drawOverlay()
+    // cars move every frame). Drawing them here as well drew the land twice whenever deck also redrew on its own. The
+    // cars scene has no deck layers, so deck renders there only when it has something to redraw (a new view, the lines
+    // just gone): else the land and overlay are drawn straight away, sparing an empty render a frame.
+    if (!deck.isInitialized) drawOverlay()
+    else if (carsScene(v) && !deck.needsRedraw()) drawOverlay()
+    else deck.redraw('replay frame')
   }
 
   return {

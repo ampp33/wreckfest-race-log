@@ -64,10 +64,9 @@ const routes = [
   { path: '/race/:raceId', name: 'race', component: RacePage, meta: { public: true } },
   // Telemetry replay: /replay/<raceId> loads that race's stored replay; bare /replay takes a dropped .json.
   { path: '/replay/:raceId?', name: 'replay', component: RaceReplayPage, meta: { public: true } },
-  // Replay lab: design concepts for the replay page, ?look=1..8. Dev server only; not in a build.
+  // Dev server only; not in a build.
   ...(import.meta.env.DEV
     ? [
-        { path: '/replay-lab/:raceId?', name: 'replay-lab', component: () => import('../pages/ReplayLabPage.vue'), meta: { public: true } },
         // the replay's land palettes beside each track's overhead screenshot, to review and edit (tracks.palette)
         { path: '/palette-editor', name: 'palette-editor', component: () => import('../pages/PaletteEditorPage.vue'), meta: { public: true } },
       ]

@@ -19,7 +19,7 @@
 
     <!-- hover card for the map -->
     <div v-if="card" id="maptip" class="tip cartip" :style="card.style">
-      <div class="who"><span class="big">P{{ card.sample.position }}</span><span>{{ card.name }}</span></div>
+      <div class="who"><span class="big">P{{ card.sample.position }}</span><div>{{ card.name }}<div v-if="card.car" class="car">{{ card.car }}</div></div></div>
       <dl>
         <template v-for="[k, v] in card.rows" :key="k"><dt>{{ k }}</dt><dd>{{ v }}</dd></template>
         <dt :title="card.approx ? APPROX_TITLE : null">Slip<span v-if="card.approx" class="approxmark"> ≈</span></dt>
@@ -181,7 +181,7 @@
           <span class="ov">Display Mode<InfoTip :text="HELP.scene" /></span>
           <div id="scene" class="grid2" role="group" aria-label="Display mode">
             <button v-for="[v, l] in SCENES" :key="v" :class="{ on: shownScene === v }" :disabled="v === 'cars' && !hasCars"
-                    :title="v === 'cars' && !hasCars ? NO_CARS : ''" @click="scene = v">{{ l }}</button>
+                    :title="v === 'cars' ? noCars : ''" @click="scene = v">{{ l }}</button>
           </div>
         </div>
         <div class="legend">
@@ -197,16 +197,6 @@
               <button v-for="[v, l] in CAMERAS" :key="v" :class="{ on: camMode === v }" @click="setCamera(v)">{{ l }}</button>
             </div>
           </div>
-          <div class="field"><span class="ov">Color lines by<InfoTip :text="HELP.trace" /></span>
-            <div id="tracemode" class="grid3" role="group" aria-label="Color lines by">
-              <button v-for="[v, l] in TRACES" :key="v" :class="{ on: traceMode === v }" @click="traceMode = v">{{ l }}</button>
-            </div>
-          </div>
-          <div v-for="o in PATH_OPTS" :key="o.key" class="field"><span class="ov">{{ o.label }}<InfoTip :text="HELP[o.key]" /></span>
-            <div :id="o.id" class="grid2" role="group" :aria-label="o.label">
-              <button v-for="[v, l] in o.choices" :key="l" :class="{ on: paths[o.key] === v }" @click="paths[o.key] = v">{{ l }}</button>
-            </div>
-          </div>
           <div class="field"><span class="ov">Elevation<InfoTip :text="HELP.elevation" /></span>
             <div id="heights" class="grid3" role="group" aria-label="Elevation exaggeration">
               <button v-for="[v, l] in ELEVATIONS" :key="v" :class="{ on: elevation === v, mult: v !== 1 }" @click="elevation = v">{{ l }}</button>
@@ -220,7 +210,20 @@
             </div>
           </div>
         </div>
-        <div class="legend">
+        <div v-if="shownScene === 'path'" class="legend">
+          <span class="ov">Lines<InfoTip :text="HELP.lines" /></span>
+          <div class="field"><span class="ov">Color lines by<InfoTip :text="HELP.trace" /></span>
+            <div id="tracemode" class="grid3" role="group" aria-label="Color lines by">
+              <button v-for="[v, l] in TRACES" :key="v" :class="{ on: traceMode === v }" @click="traceMode = v">{{ l }}</button>
+            </div>
+          </div>
+          <div v-for="o in PATH_OPTS" :key="o.key" class="field"><span class="ov">{{ o.label }}<InfoTip :text="HELP[o.key]" /></span>
+            <div :id="o.id" class="grid2" role="group" :aria-label="o.label">
+              <button v-for="[v, l] in o.choices" :key="l" :class="{ on: paths[o.key] === v }" @click="paths[o.key] = v">{{ l }}</button>
+            </div>
+          </div>
+        </div>
+        <div v-if="shownScene === 'path'" class="legend">
           <span class="ov">Line Appearance</span>
           <label class="field" for="tracemax">
             <span class="ov">Darkest color at · <b class="fg">{{ scaleLabel }}</b><InfoTip :text="HELP.scale" /></span>
@@ -266,6 +269,8 @@
         <dt>Double-click a line</dt><dd>Jump to that moment</dd>
         <dt>Space</dt><dd>Play / pause</dd>
         <dt class="arrows" aria-label="Left / Right arrow keys"><ArrowIcon /> / <ArrowIcon right /></dt><dd>Back / forward 5 s</dd>
+        <dt>0 – 9</dt><dd>Jump to 0% – 90%</dd>
+        <dt>Q / E</dt><dd>Previous / next driver</dd>
         <dt>Double-click</dt><dd>A panel's title puts it back</dd>
       </dl>
       </div>
@@ -369,7 +374,7 @@ import { classLetterColor } from '../utils/piInfo.js'
 import { formatAssists } from '../utils/assistsFormat.js'
 import { useRoute, useRouter } from 'vue-router'
 import { buildRace, fromStored, roadFromRoute, terrainFromStored, at, lapCrossings, lapStart, maxSlip, driftOf, fmtDrift, driftArrow, fmtT, fmtT2, fmtMs, gearTxt, carTxt, clamp } from '../utils/raceReplay.js'
-import { getRace, getTrackRoute, getTrackLand } from '../services/raceService.js'
+import { getReplayRace } from '../services/raceService.js'
 import { createReplayMap } from '../utils/replayMap.js'
 import { prefsStore } from '../stores/prefsStore.js'
 import { formatMsToTime } from '../utils/timeFormat.js'
@@ -522,13 +527,17 @@ const classOf = racer => { const [letter, ...rest] = String(roster.value[racer.s
 const tuneTxt = t => { const v = t && [t.suspension, t.gear_ratio, t.differential, t.brake_balance]; return v && !v.some(x => x == null) ? v.join('') : '—' }
 // Fixed color scales, never derived from the race, so a color means the same value in every race.
 const scaleMax = reactive({ slip: 0.5, drift: 30, speed: 200 })
-const elevation = ref(2), camMode = ref('free')
+const elevation = ref(1), camMode = ref('free')
 const scene = ref('cars')   // the map shows the cars on the land ('cars'), or the racers' lines and dots on it ('path')
-// The cars need each car's recorded angles (replay format 5 on); an older replay, or a dropped collector file, shows
-// its paths only, whatever the viewer picked
+// The cars need each car's recorded angles (replay format 5 on) and the track's land to drive on; an older replay, a
+// dropped collector file or a track without a land (a custom one) shows its paths only, whatever the viewer picked.
+// noCars: why not, for the Cars button's tooltip; '' when they can show.
 const CARS_FROM_VERSION = 5
-const NO_CARS = 'This replay was recorded with an older version of the plugin, so it can only show paths'
-const hasCars = computed(() => (race.value?.version ?? 0) >= CARS_FROM_VERSION)
+const noCars = computed(() => (!race.value ? 'No race loaded'
+  : (race.value.version ?? 0) < CARS_FROM_VERSION ? 'This replay was recorded with an older version of the plugin, so it can only show paths'
+  : !race.value.road || !race.value.terrain ? "This track has no 3D land to drive on, so it can only show paths"
+  : ''))
+const hasCars = computed(() => !noCars.value)
 const shownScene = computed(() => (hasCars.value ? scene.value : 'path'))
 const shift = ref(0)              // seconds added to the compare racer's times, on the charts only
 const hover = ref(null)           // { ri, tt, x, y }: racer index + exact time under the pointer on the map
@@ -554,6 +563,7 @@ const HELP = computed(() => ({   // fixed HTML (rendered with v-html), <b> marks
   compare: "A second racer to measure against. Their current lap is drawn in <b>gray</b> under the focus racer's, and both show in the charts.",
   scene: '<b>Cars:</b> the racers as 3D cars on the track, jumps and rolls and all.\n<b>Path:</b> their lines and dots, colored by slip or speed.',
   units: 'Show speeds in <b>km/h</b> (Metric) or <b>mph</b> (Imperial).',
+  lines: 'How the racers\' lines are drawn in Path mode: what colors them, and which racers and laps are shown.',
   camera: '<b>Free:</b> move the view yourself.\n<b>Follow:</b> keep the focus car centered.\n<b>Chase:</b> sit behind the focus car and turn with it.',
   trace: 'Shade the focus and compare lines by <b>wheel slip</b> (how much the tires are sliding), by <b>drift</b> (how ' +
     `sideways the car is moving, in degrees) or by <b>speed</b> (${speedUnit.value}).`,
@@ -748,25 +758,21 @@ function goBack() {
   if (window.history.state?.back) router.back()
   else router.push(route.params.raceId ? `/race/${route.params.raceId}` : '/')
 }
-// /replay/<raceId>: the race row (names, cars, track) plus its replay file from R2, which the browser un-gzips
-// (it's served with Content-Encoding: gzip). Stored racers are in finishing order, so the driver who logged the
-// race is slot place - 1.
+// /replay/<raceId>: the race row (names, cars, track, and the track's road and land) plus its replay file from R2,
+// which the browser un-gzips (it's served with Content-Encoding: gzip). Stored racers are in finishing order, so the
+// driver who logged the race is slot place - 1. A track without a road or land (a custom one) has no track drawn.
 async function openStored(id) {
   loadError.value = ''
   loadMsg.value = 'Loading replay…'
   try {
-    const row = await getRace(id)
+    const row = await getReplayRace(id)
     if (!row) throw new Error('race not found, or its driver is private')
     if (row.replay?.status !== 'stored') throw new Error('this race has no replay yet')
-    // the track's road and land are nice-to-haves: without them (none sent yet, or they fail to load) the replay plays
-    // as before, the land guessed from the road or, with no road, none
-    const [res, trackRoute, { terrain, palette }] = await Promise.all([
-      fetch(row.replay.storage_url),
-      getTrackRoute(row.track_variation_id).catch(() => null),
-      getTrackLand(row.track_variation_id).catch(() => ({})),
-    ])
+    const res = await fetch(row.replay.storage_url)
     if (!res.ok) throw new Error(`replay download failed (${res.status})`)
-    load({ ...fromStored(await res.json(), row), road: roadFromRoute(trackRoute), terrain: terrainFromStored(terrain), palette },`${row.driver?.display_name ?? ''} · ${new Date(row.datetime).toLocaleString()}`, Number(row.place) - 1,
+    const { route: trackRoute, terrain, track } = row.variation ?? {}
+    load({ ...fromStored(await res.json(), row), road: roadFromRoute(trackRoute), terrain: terrainFromStored(terrain), palette: track?.palette ?? null },
+      `${row.driver?.display_name ?? ''} · ${new Date(row.datetime).toLocaleString()}`, Number(row.place) - 1,
       row.results_roster || [])
   } catch (err) {
     loadMsg.value = ''
@@ -790,6 +796,16 @@ function followRacer(slot) {
   if (compare.value === slot) compare.value = focus.value   // swap rather than compare a racer with themselves
   focus.value = slot
   racersChanged()
+}
+// Q / E: the racer `step` places on from the focus racer in the starting order, which stays the same all race; past
+// either end it goes round to the other
+const startingOrder = computed(() => {
+  const startOf = racer => racer.rows.find(Boolean).position
+  return [...racers.value].sort((a, b) => startOf(a) - startOf(b)).map(racer => racer.slot)
+})
+function focusNext(step) {
+  const order = startingOrder.value
+  followRacer(order[(order.indexOf(focus.value) + step + order.length) % order.length])
 }
 function racersChanged() {
   labeled.add(focus.value)   // newly focused/compared racers get a label; untick it in the table
@@ -904,7 +920,7 @@ const view = () => ({
   race: race.value, t: t.value, focus: focus.value, compare: compare.value, spotlight: spotlight.value, traceMode: traceMode.value,
   scaleMax: scaleMax[traceMode.value], hiddenLines, hiddenDots, labeled, hover: hover.value, chartMarks: chartMarks.value,
   inactivePaths: paths.inactive, allLaps: paths.allLaps, highlightAll: paths.highlightAll, elevation: elevation.value, fmtSpeed, slipApprox, area: viewArea(),
-  scene: shownScene.value, dark: prefsStore.darkMode,
+  scene: shownScene.value, dark: prefsStore.darkMode, playing: playing.value,
 })
 const onHover = (hit, x, y) => { hover.value = hit ? { ...hit, x, y } : null }
 
@@ -914,6 +930,7 @@ const card = computed(() => {
   const { ri, tt, x, y } = hover.value, racer = racers.value[ri], sample = at(race.value, racer, tt), w = root.value.clientWidth
   return {
     name: racer.name,
+    car: carTxt(racer.car),
     sample,
     rows: [
       ['Race time', fmtT2(tt)],
@@ -930,6 +947,8 @@ const card = computed(() => {
 })
 // any setting that changes what the map shows drops a hover card from the old view
 watch([traceMode, () => scaleMax[traceMode.value], focus, compare, () => ({ ...paths }), () => hiddenLines.size], () => { hover.value = null })
+// starting playback drops a hover card too: the lines don't hover while it plays (replayMap), and a dot moves on
+watch(playing, on => { if (on) hover.value = null })
 
 // ---------------------------------------------------------------- playback
 let lastFrame = null
@@ -950,15 +969,27 @@ function tick(now) {
   if (playing.value) requestAnimationFrame(tick)
 }
 
-// Space plays/pauses and Left / Right skip 5 s from anywhere: after clicking the timeline or another slider, a
-// button, a checkbox or the map, or picking from a dropdown -- whatever has focus would otherwise take the key (a
-// slider steps, a dropdown changes or opens, a button or checkbox clicks), so that's canceled (Space on both key down
-// and key up, as a button clicks on Space's key up). Only text fields keep the keys, for typing.
+// Space plays/pauses, Left / Right skip 5 s, 0-9 jump to 0%-90% of the race (as on YouTube) and Q / E change the focus
+// racer, from anywhere: after clicking the timeline or another slider, a button, a checkbox or the map, or picking from
+// a dropdown -- whatever has focus would otherwise take the key (a slider steps, a dropdown changes or opens, a button
+// or checkbox clicks), so that's canceled (Space on both key down and key up, as a button clicks on Space's key up).
+// Only text fields keep the keys, for typing.
 const keysAreTheirs = el => el && (el.isContentEditable || el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && /^(text|search|number|email|password)$/.test(el.type)))
 function onKeydown(e) {
-  if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && race.value && !e.altKey && !e.ctrlKey && !e.metaKey && !keysAreTheirs(document.activeElement)) {
+  const plain = race.value && !e.altKey && !e.ctrlKey && !e.metaKey && !keysAreTheirs(document.activeElement)
+  if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && plain) {
     e.preventDefault()
     skip(e.key === 'ArrowRight' ? 5 : -5)
+    return
+  }
+  if (/^[0-9]$/.test(e.key) && plain) {
+    e.preventDefault()
+    seek(end.value * Number(e.key) / 10)
+    return
+  }
+  if (/^[qe]$/i.test(e.key) && plain) {
+    e.preventDefault()
+    focusNext(e.key.toLowerCase() === 'e' ? 1 : -1)
     return
   }
   if (e.code !== 'Space' || keysAreTheirs(document.activeElement)) return
@@ -1380,8 +1411,9 @@ tr.compare + tr.setup td:first-child { box-shadow: inset 3px 0 0 var(--s2); }
 .infotip :deep(.tipnote) { max-width: 220px; margin-top: 6px; white-space: normal; color: var(--faint); font-size: 11.5px; line-height: 1.35; }
 .tip { position: absolute; z-index: 4; pointer-events: none; background: rgba(var(--glass-rgb), .94); border: 1px solid var(--line); padding: 8px 10px; font-size: 14px; white-space: nowrap; }
 .cartip { display: grid; gap: 6px; min-width: 200px; }
-.cartip .who { display: flex; gap: 10px; align-items: baseline; color: var(--fg); font-weight: 700; }
-.cartip .who .big { font-family: var(--display); font-weight: 400; font-size: 32px; line-height: .8; color: var(--accent); }
+.cartip .who { display: flex; gap: 10px; align-items: center; color: var(--fg); font-weight: 700; line-height: 1.25; }
+.cartip .who .big { font-size: 26px; font-weight: 900; line-height: 1; letter-spacing: -.02em; font-variant-numeric: tabular-nums; color: var(--accent); }
+.cartip .who .car { font-weight: 500; }
 .cartip dl { display: grid; grid-template-columns: auto auto; gap: 3px 14px; margin: 0; align-items: center; }
 .cartip dt { color: var(--faint); font-size: 11.5px; letter-spacing: .2em; text-transform: uppercase; }
 .cartip dd { margin: 0; text-align: right; color: var(--fg); font-weight: 700; font-variant-numeric: tabular-nums; }

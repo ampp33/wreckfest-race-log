@@ -1,26 +1,20 @@
-// Look 8, Land: the track set into a landscape. The ground around the road is the game's own (lab.terrain, from
-// tools/extract-track-terrain.py) when it's known, else guessed from the road's own heights, and drawn as faceted
-// low-poly terrain under a low sun, each facet its own gray, so hills and hollows read the way they do on a relief
-// map; the game's land is also toned by what it's made of (asphalt, gravel, sand, ...). The eye goes to the lie of the
-// land; the road is inlaid in it.
+// The replay's land: the track set into a landscape. The ground around the road is the game's own (course.terrain,
+// from tools/extract-track-terrain.py), drawn under a low sun so hills and hollows read the way they do on a relief
+// map, and toned by what it's made of (asphalt, gravel, sand, ...). The road is inlaid in it.
+// buildLand(ctx) lays the scenery and landCars(ctx, tone) the cars on it (ctx: see scene.js); replayLand.js draws them.
 import * as THREE from 'three'
-import { TERRAIN_SURFACES } from '../../raceReplay.js'
-import { roadGeometry, skirtGeometry, finishLine, paintMaterial, badges, boxCarGeometry, carMeshes, carTones, eventRings, resetArcs, together } from '../labKit.js'
-import { roadRows, lerpPoint, SURFACE_STEP_METERS } from '../labData.js'
-import { acrossLimits, racingLine } from '../racingLine.js'
-import { carGeometryByName } from '../carModels.js'
+import { TERRAIN_SURFACES } from '../raceReplay.js'
+import { roadGeometry, skirtGeometry, finishLine, makeWorld, boxCarGeometry, carMeshes } from './scene.js'
+import { roadRows, lerpPoint, SURFACE_STEP_METERS } from './course.js'
+import { acrossLimits, racingLine } from './racingLine.js'
+import { carGeometryByName } from './carModels.js'
 
-const GRID_CELLS = 48                // terrain cells per side: big enough that each facet shows
-const REAL_GRID_CELLS = 160          // with the game's own land: finer, so its berms and jumps by the road show without zigzags
-const UNDER_ROAD_METERS = 0.15       // with the game's land, land under the road (drawn finer, on the same land) sits this
-                                     // much lower, so its coarser facets don't come up through it; the road just lies on
-                                     // the land, no walls, no step
+const GRID_CELLS = 160               // land cells per side: fine, so its berms and jumps by the road show without zigzags
+const UNDER_ROAD_METERS = 0.15       // land under the road (drawn finer, on the same land) sits this much lower, so its
+                                     // coarser facets don't come up through it; the road just lies on the land, no step
 const ROAD_ON_TOP = { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }   // the road wins where they meet
-const EDGE_LINE_WIDTH = 0.05         // each edge line's share of the road's half-width (about half a meter on most roads)
-const EDGE_LINE_LIFT_METERS = 0.03   // how far the edge lines sit over the road's surface
-const EDGE_LINE_CLIP_METERS = 0.25  // an edge line this far inside another route's road is left out (where routes meet)
-// With the game's land the edge lines are painted by the land's and the road's own shader (see roadOutline), so they
-// show on whichever is on top, and outline all the routes together: none runs across another's road
+// The edge lines are painted by the land's and the road's own shader (see roadOutline), so they show on whichever is on
+// top, and outline all the routes together: none runs across another's road
 const PAINTED_LINE_METERS = 0.5      // each line's width, just inside the outline
 const OUTLINE_TEXEL_METERS = 0.5     // the outline's distance grid: a texel this many meters across...
 const OUTLINE_MAX_TEXELS = 4096      // ...unless the roads span more texels than this: then wider
@@ -33,17 +27,11 @@ const OUTLINE_BAND_METERS = 2        // distances kept this far either side of t
 const LAND_PUSH_BACK_METERS = 3
 const ROAD_PUSH_REACH_CELLS = 1.5, ROAD_PUSH_PROBES = 5   // probes per side, across that reach either way
 const LAND_RADII = 1.25              // the land reaches this far from the track's middle, in track radii
-const HEIGHT_SAMPLE_EVERY = 3        // every nth road frame is a height sample
-const NEARNESS_POWER = 3             // how sharply a sample's pull on the terrain falls with distance
-const SMOOTHING_METERS = 12          // distances are padded by this, so the terrain doesn't spike at a sample
-const TERRAIN_DROP_METERS = 1.5      // the land sits this far under the road (real meters), so it never pokes through
 const JITTER = 0.5                   // each grid point is nudged up to this share of a cell, for an uneven facet pattern
 const ROAD_WALL_METERS = 3           // the road's edge walls, real meters, down into the land
-const BANK_CARRY_METERS = 25         // how far past each edge the road's cross slope is carried into the land
-const LOW_SHADE = 0.1, HIGH_SHADE = 0.45   // the land's gray at the road's lowest and highest, from background (0) to ink (1)
-// With the game's land, the road's surfaces in their own colors (tarmac and gravel, sampled from the game's top-down
-// view of Clayridge) and all other ground one muted earth tone: the game's surface types are how it drives, not how
-// it looks (Clayridge's forest floor is "sand"), so only the road's are worth telling apart.
+// The road's surfaces in their own colors (tarmac and gravel, sampled from the game's top-down view of Clayridge) and
+// all other ground one muted earth tone: the game's surface types are how it drives, not how it looks (Clayridge's
+// forest floor is "sand"), so only the road's are worth telling apart.
 export const SURFACE_COLORS = { land: '#857B67', grass: '#6e734d', sand: '#B1947C', gravel: '#897162', mud: '#857B67', asphalt: '#42423F' }
 const LOW_LAND_DARKER = 0.3          // the island's lowest point this much darker than its highest (toward black)
 const ROAD_DARKER = 0                // the road's share darker than the same surface in the land: none, the edge lines outline it
@@ -177,8 +165,8 @@ function insidePolygon(x, z, corners) {
 // next piece. place: the game's (x, z) -> the texture (u, v) as (u = x * place.x + place.y, v = z * place.z + place.w).
 // shortcut: flat, so where roads cross at different levels (a bridge) their outlines merge; give each level its own
 // texture if a track with an over-under needs it
-function roadOutline(lab) {
-  const edges = lab.routes.flatMap(route => route.frames.flatMap(frame => [frame.left, frame.right]))
+function roadOutline(course) {
+  const edges = course.routes.flatMap(route => route.frames.flatMap(frame => [frame.left, frame.right]))
   const pad = OUTLINE_BAND_METERS + OUTLINE_TEXEL_METERS
   const minX = edges.reduce((low, point) => Math.min(low, point.x), Infinity) - pad
   const maxX = edges.reduce((high, point) => Math.max(high, point.x), -Infinity) + pad
@@ -187,7 +175,7 @@ function roadOutline(lab) {
   const texel = Math.max(OUTLINE_TEXEL_METERS, (maxX - minX) / OUTLINE_MAX_TEXELS, (maxZ - minZ) / OUTLINE_MAX_TEXELS)
   const columns = Math.ceil((maxX - minX) / texel) + 1, rows = Math.ceil((maxZ - minZ) / texel) + 1
   const outside = new Float32Array(columns * rows).fill(OUTLINE_BAND_METERS)
-  for (const route of lab.routes) {
+  for (const route of course.routes) {
     const frames = route.frames, last = route.loop ? frames.length : frames.length - 1
     for (let k = 0; k < last; k++) {
       const from = frames[k], to = frames[(k + 1) % frames.length]
@@ -266,9 +254,11 @@ function routeWear(routes, { columns, rows, cell, originX, originZ }) {
   return wear
 }
 
-// edges: { outline (roadOutline's), color, cutRoad }: the edge lines, painted over the lit surface just inside the
-// outline; cutRoad: the land's surface: no lines, and pushed back inside the outline (see LAND_PUSH_BACK_METERS)
-function surfaceMaterial(terrain, world, surfaceShades, detail, edges, options) {
+// relief: the uniform { value } holding the scene's heights per game meter, shared by the land's materials and changed
+// with the elevation (see buildLand); edges: { outline (roadOutline's), color, cutRoad, streaks }: the edge lines,
+// painted over the lit surface just inside the outline; cutRoad: the land's surface: no lines, and pushed back by the
+// road (see LAND_PUSH_BACK_METERS); streaks: the road's tire streaks (tireStreaks). Its own textures go with it.
+function surfaceMaterial(terrain, world, relief, surfaceShades, detail, edges, options) {
   const { columns, rows, cell, originX, originZ, shares } = terrain.surfaceShares()
   const codes = [...shares.keys()].slice(0, MAX_SURFACES)
   const packs = [0, 1].map(pack => {
@@ -296,13 +286,14 @@ function surfaceMaterial(terrain, world, surfaceShades, detail, edges, options) 
   const outline = edges.outline.place
   const outlinePlace = new THREE.Vector4(outline.x, origin.x * outline.x + outline.y, -outline.z, origin.z * outline.z + outline.w)
   const material = new THREE.MeshLambertMaterial(options)
+  material.addEventListener('dispose', () => packs.forEach(texture => texture.dispose()))
   // three.js shares a compiled shader between materials with the same onBeforeCompile: the cut, or the streaks, make it another
   material.customProgramCacheKey = () => (edges.cutRoad ? 'land-cut' : edges.streaks ? 'land-whole-streaks' : 'land-whole')
   material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, {
       surfaceShares: { value: packs[0] }, moreSurfaceShares: { value: packs[1] }, surfaceShades: { value: colors },
       surfacePlace: { value: place }, surfaceGridSize: { value: new THREE.Vector2(columns, rows) },
-      groundDetail: { value: detail }, relief: { value: world.relief },
+      groundDetail: { value: detail }, relief,
       roadOutline: { value: edges.outline.texture }, outlinePlace: { value: outlinePlace }, edgeColor: { value: edges.color },
       roadStreaks: { value: edges.streaks ?? null },
     })
@@ -443,22 +434,8 @@ if (onGridHere) {
   return material
 }
 
-// An indexed geometry as one with each triangle on its own corners, all three in the color colorAt(x, y, z) gives
-// for its middle: one flat shade per facet, where shared corners would blend it across each.
-function paintFacets(geometry, colorAt) {
-  const facets = geometry.toNonIndexed()
-  const corners = facets.getAttribute('position'), colors = new Float32Array(corners.count * 3)
-  for (let first = 0; first < corners.count; first += 3) {
-    const middle = axis => (corners.getComponent(first, axis) + corners.getComponent(first + 1, axis) + corners.getComponent(first + 2, axis)) / 3
-    const [red, green, blue] = colorAt(middle(0), middle(1), middle(2)).toArray()
-    for (let corner = first; corner < first + 3; corner++) colors.set([red, green, blue], corner * 3)
-  }
-  facets.setAttribute('color', new THREE.BufferAttribute(colors, 3))
-  return facets
-}
-
-// Tire streaks and darker corners, baked into a texture over the road (a render target: its uv as roadGeometry's
-// stackRoutes lays it out; each texel the factor to multiply the road's color by): dark (streakColorAt) at each point's
+// Tire streaks and darker corners, baked into a texture over the road (a render target: its uv as roadGeometry lays
+// it out; each texel the factor to multiply the road's color by): dark (streakColorAt) at each point's
 // own opacity. Per route, a soft band over its worn middle, as dark as the road there is a corner (cornerness), and STREAKS_PER_ROUTE
 // thin strips, each a car's line: from its own place across the road, wandering slowly from side to side, fading in
 // and out along it, darker in corners. Each strip is soft-edged: clear at its sides, darkest down its middle.
@@ -486,11 +463,11 @@ function smoothRows(rows) {
   })
 }
 function tireStreaks(ctx, surfaceShades) {
-  const { lab, renderer } = ctx
+  const { course, renderer } = ctx
   const positions = [], colors = [], indices = []
   // the streaks' color by what the road is made of there, multiplied into the road (see the material below): black on
   // asphalt (rubber), else the surface's own color, deepening it (packed dirt; DIRT_STREAK_STRONGEST)
-  const { shares } = lab.terrain.surfaceShares()
+  const { shares } = course.terrain.surfaceShares()
   const ownTint = surface => {
     const shade = surfaceShades[surface][1].toArray(), strongest = Math.max(...shade) || 1
     return shade.map(channel => channel / strongest * DIRT_STREAK_STRONGEST)
@@ -508,13 +485,13 @@ function tireStreaks(ctx, surfaceShades) {
     const color = [0, 0, 0]
     let total = 0
     for (const code of shares.keys()) {
-      const share = lab.terrain.shareAt(code, x, z), own = streakColors[code] ?? streakColors[0]
+      const share = course.terrain.shareAt(code, x, z), own = streakColors[code] ?? streakColors[0]
       total += share
       for (let i = 0; i < 3; i++) color[i] += share * own[i]
     }
     return total > 0 ? color.map(channel => channel / total) : streakColors[0]
   }
-  const random = seededRandom(lab.routes.length * 7919 + lab.routes[0].frames.length)
+  const random = seededRandom(course.routes.length * 7919 + course.routes[0].frames.length)
   const between = ([low, high]) => low + (high - low) * random()
   // a strip through rows (each { left, right, station }): at each, points at `across` (-1 left edge .. 1 right) and
   // opacities. Laid out on the road's texture (the road's uv: x across, y along; alongUv: a station's y)
@@ -532,12 +509,12 @@ function tireStreaks(ctx, surfaceShades) {
       for (let column = 0; column < columns - 1; column++) indices.push(before + column, before + column + 1, here + column, before + column + 1, here + column + 1, here + column)
     })
   }
-  for (const [routeIndex, route] of lab.routes.entries()) {
-    // as roadGeometry's stackRoutes lays the routes on the texture
-    const alongUv = station => (routeIndex + station / route.length) / lab.routes.length
+  for (const [routeIndex, route] of course.routes.entries()) {
+    // as roadGeometry lays the routes on the texture
+    const alongUv = station => (routeIndex + station / route.length) / course.routes.length
     // every one of roadRows' lines (a meter apart), as the road has. A loop's are padded with the road either side of
     // its join, so the smoothing sees across it and the ends meet.
-    const roadLines = roadRows(lab, route)
+    const roadLines = roadRows(course, route)
     const pad = route.loop ? STREAK_SMOOTH_METERS + 2 * CORNER_SMOOTH_METERS + 3 * RACING_LINE_REACH_METERS : 0
     const before = roadLines.slice(0, -1).filter(row => row.station > route.length - pad).map(row => ({ ...row, station: row.station - route.length }))
     const after = roadLines.slice(1).filter(row => row.station < pad).map(row => ({ ...row, station: row.station + route.length }))
@@ -629,9 +606,9 @@ function tireStreaks(ctx, surfaceShades) {
     blendSrc: THREE.DstColorFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
     blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
   })
-  const longest = Math.max(...lab.routes.map(route => route.length))
+  const longest = Math.max(...course.routes.map(route => route.length))
   const target = new THREE.WebGLRenderTarget(STREAK_TEXELS_ACROSS,
-    Math.min(renderer.capabilities.maxTextureSize, Math.ceil(longest * STREAK_TEXELS_PER_METER) * lab.routes.length),
+    Math.min(renderer.capabilities.maxTextureSize, Math.ceil(longest * STREAK_TEXELS_PER_METER) * course.routes.length),
     { depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter })
   target.texture.anisotropy = renderer.capabilities.getMaxAnisotropy()
   const scene = new THREE.Scene()
@@ -707,47 +684,7 @@ function paintCorners(geometry, colorAt) {
   return geometry
 }
 
-// Without the game's land: (x, z) -> a guessed height, scene coordinates: the road's heights averaged, nearer ones
-// counting far more. The samples are the road's two edges, and a point past each where the road's own cross slope
-// carries on, so a banked corner gets a bank of land outside it and a hollow inside.
-function guessedLand(lab, world) {
-  const samples = lab.routes.flatMap(route => route.frames.filter((_, k) => k % HEIGHT_SAMPLE_EVERY === 0).flatMap(frame => {
-    const carryOn = (edge, direction) => ({
-      x: edge.x + frame.across.x * BANK_CARRY_METERS * direction,
-      y: edge.y + frame.bank * BANK_CARRY_METERS * direction,
-      z: edge.z + frame.across.z * BANK_CARRY_METERS * direction,
-    })
-    return [frame.left, frame.right, carryOn(frame.left, -1), carryOn(frame.right, 1)].map(world.point)
-  }))
-  return (x, z) => {
-    let weighted = 0, total = 0
-    for (const sample of samples) {
-      const distance = Math.hypot(x - sample.x, z - sample.z) + SMOOTHING_METERS
-      const weight = 1 / distance ** NEARNESS_POWER
-      weighted += sample.y * weight
-      total += weight
-    }
-    return weighted / total
-  }
-}
-
-export default {
-  name: 'Land',
-  pitch: 'The road inlaid in faceted low-poly terrain under a low sun, like a relief map: the game\'s own land, colored by what it\'s made of.',
-  flies: true,   // cars leave the land over a jump, as in the game
-  build(ctx) {
-    const roadColor = buildLand(ctx)
-    finishLine(ctx)
-    return together(
-      landCars(ctx, carTones(ctx, roadColor)),
-      badges(ctx, { risePx: 14 }),
-      eventRings(ctx, { color: ctx.palette.color('accent') }),
-      resetArcs(ctx, { color: ctx.palette.color('fg') }),
-    )
-  },
-}
-
-// the cars for a land: each racer's own vehicle model (the toy saloon for a car with none), at least CAR_MIN_PIXELS
+// the cars on the land: each racer's own vehicle model (the toy saloon for a car with none), at least CAR_MIN_PIXELS
 // long; tone as carMeshes'. Racers in the same car share one geometry. -> carMeshes' update
 export function landCars(ctx, tone) {
   const geometries = new Map()
@@ -758,37 +695,41 @@ export function landCars(ctx, tone) {
   return carMeshes(ctx, racer => geometryOf(racer.car), () => new THREE.MeshLambertMaterial(), tone, { minPx: CAR_MIN_PIXELS })
 }
 
-// Light the scene and lay the land, the road on it and its white edge lines (no finish line, no cars): the scenery
-// the race replay page draws too. -> the road's color, for car tones that stand off it
+// Light the scene and lay the land, the road on it with its edge lines and the start/finish line (no cars): the
+// scenery the race replay page draws. The land is built once, at its real heights, in a group the elevation stretches
+// (setElevation: the group's height scale, and the shaders' `relief` for their slopes and the push behind the road),
+// so a change of elevation needs no rebuild. -> { roadColor (for car tones that stand off it), setElevation(relief) }
 export function buildLand(ctx) {
-  const { scene, palette, world, lab } = ctx
+  const { scene, palette, course } = ctx
+  const land = new THREE.Group()
+  scene.add(land)
+  const world = makeWorld(course, 1)
+  const flat = { ...ctx, scene: land, world }   // the land's parts are built into the group at real heights
+  const relief = { value: 1 }
   scene.add(new THREE.HemisphereLight(0xffffff, palette.shade(0.6), SKY_INTENSITY))
   const sun = new THREE.DirectionalLight(0xffffff, SUN_INTENSITY)
   sun.position.set(-world.radius, world.radius * 0.3, world.radius * 0.5)
   scene.add(sun)
 
   const reach = world.radius * LAND_RADII
-  const landGrid = lab.terrain?.surfaceShares()
-  const cells = lab.terrain ? REAL_GRID_CELLS : GRID_CELLS
-  const cell = reach * 2 / cells
+  const landGrid = course.terrain.surfaceShares()
+  const cell = reach * 2 / GRID_CELLS
   // the road's footprint on the land's grid (routeWear's: worn is on the road)
-  const wear = lab.terrain && routeWear(lab.routes, landGrid)
+  const wear = routeWear(course.routes, landGrid)
   const onRoad = (x, z) => {
     const column = Math.round((x - landGrid.originX) / landGrid.cell), row = Math.round((z - landGrid.originZ) / landGrid.cell)
     return column >= 0 && column < landGrid.columns && row >= 0 && row < landGrid.rows && wear[row * landGrid.columns + column] > 0
   }
-  // the land's height at a scene point: the game's land, or guessed from the road. Under the road the game's sits
-  // UNDER_ROAD_METERS lower: the road is drawn on the same land from points a meter apart, and the land's coarser
-  // facets, cutting straight across a dip, would otherwise come up through it. Everywhere else it's the land's own.
-  const gameLand = (x, z) => {
+  // the land's height at a scene point. Under the road it sits UNDER_ROAD_METERS lower: the road is drawn on the same
+  // land from points a meter apart, and the land's coarser facets, cutting straight across a dip, would otherwise come
+  // up through it. Everywhere else it's the land's own.
+  const heightAt = (x, z) => {
     const ground = world.ground(x, z)
-    const height = lab.terrain.heightAt(ground.x, ground.z)
+    const height = course.terrain.heightAt(ground.x, ground.z)
     return world.height(height - (onRoad(ground.x, ground.z) ? UNDER_ROAD_METERS : 0))
   }
-  const heightAt = lab.terrain ? gameLand : guessedLand(lab, world)
-  const drop = lab.terrain ? 0 : TERRAIN_DROP_METERS * world.relief   // the game's land is where the road is: no drop
-  // with the game's land: whether the land is pushed back behind the road at a scene point (see
-  // LAND_PUSH_BACK_METERS): the road within ROAD_PUSH_REACH_CELLS land cells of it, on a square of probes
+  // whether the land is pushed back behind the road at a scene point (see LAND_PUSH_BACK_METERS): the road within
+  // ROAD_PUSH_REACH_CELLS land cells of it, on a square of probes
   const probeReach = ROAD_PUSH_REACH_CELLS * cell, probeStep = 2 * probeReach / (ROAD_PUSH_PROBES - 1)
   const nearRoad = (x, z) => {
     for (let across = 0; across < ROAD_PUSH_PROBES; across++) {
@@ -799,7 +740,7 @@ export function buildLand(ctx) {
     }
     return false
   }
-  const pointsPerSide = cells + 1
+  const pointsPerSide = GRID_CELLS + 1
   const positions = [], roadPush = []
   for (let row = 0; row < pointsPerSide; row++) {
     for (let column = 0; column < pointsPerSide; column++) {
@@ -808,67 +749,61 @@ export function buildLand(ctx) {
       // a round island: points past its rim are pulled in onto the rim
       const pullIn = Math.min(1, reach / Math.hypot(gridX, gridZ))
       const x = gridX * pullIn, z = gridZ * pullIn
-      positions.push(x, heightAt(x, z) - drop, z)
-      if (lab.terrain) roadPush.push(nearRoad(x, z) ? 1 : 0)
+      positions.push(x, heightAt(x, z), z)
+      roadPush.push(nearRoad(x, z) ? 1 : 0)
     }
   }
   let lowest = Infinity, highest = -Infinity   // (a loop: too many points to spread into Math.min)
   for (let k = 1; k < positions.length; k += 3) { lowest = Math.min(lowest, positions[k]); highest = Math.max(highest, positions[k]) }
   const span = highest - lowest || 1
-  // each facet's shade: with the game's land, darker the lower it lies (over the surfaces' colors, painted on by
-  // surfaceMaterial); else a gray from the island's lowest point to its highest
+  // each point's shade: darker the lower it lies (under the surfaces' colors, painted on by surfaceMaterial)
   const black = new THREE.Color('#000000'), white = new THREE.Color('#FFFFFF')
-  const landShade = (x, y) => {
-    const rise = (y - lowest) / span
-    if (!lab.terrain) return palette.shade(LOW_SHADE + (HIGH_SHADE - LOW_SHADE) * rise)
-    return white.clone().lerp(black, LOW_LAND_DARKER * (1 - rise))
-  }
+  const landShade = (x, y) => white.clone().lerp(black, LOW_LAND_DARKER * (1 - (y - lowest) / span))
   const indices = []
-  for (let row = 0; row < cells; row++) {
-    for (let column = 0; column < cells; column++) {
+  for (let row = 0; row < GRID_CELLS; row++) {
+    for (let column = 0; column < GRID_CELLS; column++) {
       const corner = row * pointsPerSide + column, below = corner + pointsPerSide
       indices.push(corner, below, corner + 1, corner + 1, below, below + 1)
     }
   }
-  const gridGeometry = new THREE.BufferGeometry()
-  gridGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
-  if (lab.terrain) gridGeometry.setAttribute('roadPush', new THREE.Float32BufferAttribute(roadPush, 1))
-  gridGeometry.setIndex(indices)
-  // the game's land is smooth, its shade blended between corners (surfaceMaterial lights it by the land's own finer
-  // slopes); a guessed land keeps its facets
-  const landGeometry = lab.terrain ? paintCorners(gridGeometry, landShade) : paintFacets(gridGeometry, landShade)
+  const landGeometry = new THREE.BufferGeometry()
+  landGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  landGeometry.setAttribute('roadPush', new THREE.Float32BufferAttribute(roadPush, 1))
+  landGeometry.setIndex(indices)
+  // smooth, its shade blended between corners (surfaceMaterial lights it by the land's own finer slopes)
+  paintCorners(landGeometry, landShade)
   landGeometry.computeVertexNormals()
-  const surfaceShades = surfaceShadesOf(lab.race)
-  const detail = lab.terrain && groundDetail(lab.terrain, wear)
-  const landLook = { vertexColors: true, flatShading: !lab.terrain, side: THREE.DoubleSide }
+  const surfaceShades = surfaceShadesOf(course.race)
+  const detail = groundDetail(course.terrain, wear)
   // thin lines along the roads' edges: with no walls or step, they outline a road that's the same stuff as the land
-  // beside it (gravel on gravel). With the game's land, painted by the land's and the road's shader alike
-  const edges = { outline: lab.terrain && roadOutline(lab), color: palette.lightest() }
-  scene.add(new THREE.Mesh(landGeometry, lab.terrain ? surfaceMaterial(lab.terrain, world, surfaceShades, detail, { ...edges, cutRoad: true }, landLook) : new THREE.MeshLambertMaterial(landLook)))
+  // beside it (gravel on gravel), painted by the land's and the road's shader alike
+  const edges = { outline: roadOutline(course), color: palette.lightest() }
+  const landMaterial = surfaceMaterial(course.terrain, world, relief, surfaceShades, detail, { ...edges, cutRoad: true }, { vertexColors: true, side: THREE.DoubleSide })
+  // the textures the land's materials share go with the land's own
+  landMaterial.addEventListener('dispose', () => { detail.dispose(); edges.outline.texture.dispose() })
+  land.add(new THREE.Mesh(landGeometry, landMaterial))
 
-  const roadColor = palette.color('road')
-  // faceted like the land, so each jump's face and back catch the sun differently; with the game's land, painted by
-  // what the road is made of there and lit by its slopes (worked out as the land's are)
-  // its tire streaks, baked (tireStreaks), with the land; the texture goes when the road's material does
-  const streaks = lab.terrain && tireStreaks(ctx, surfaceShades)
-  const roadMaterial = lab.terrain
-    ? surfaceMaterial(lab.terrain, world, surfaceShades, detail, { ...edges, streaks: streaks.texture }, { color: white.clone().lerp(black, ROAD_DARKER), side: THREE.DoubleSide, ...ROAD_ON_TOP })
-    : new THREE.MeshLambertMaterial({ color: roadColor, flatShading: true, side: THREE.DoubleSide })
-  if (streaks) roadMaterial.addEventListener('dispose', () => streaks.dispose())
-  scene.add(new THREE.Mesh(roadGeometry(ctx, { stackRoutes: true }), roadMaterial))
-  // walls down the road's edges into the land, so no gap shows between them: a guessed land may lie a little off; the
-  // game's land, coarser than the road laid on it, dips under the road's edge in places. There, the land's own colors
-  // and light, so the wall reads as the bank under the road
-  const wall = skirtGeometry(ctx, { depth: ROAD_WALL_METERS * world.relief })
+  // the road: painted by what it's made of there and lit by its slopes (worked out as the land's are), with its tire
+  // streaks baked into a texture (tireStreaks) that goes when the road's material does
+  const streaks = tireStreaks(flat, surfaceShades)
+  const roadMaterial = surfaceMaterial(course.terrain, world, relief, surfaceShades, detail, { ...edges, streaks: streaks.texture },
+    { color: white.clone().lerp(black, ROAD_DARKER), side: THREE.DoubleSide, ...ROAD_ON_TOP })
+  roadMaterial.addEventListener('dispose', () => streaks.dispose())
+  land.add(new THREE.Mesh(roadGeometry(flat), roadMaterial))
+  // walls down the road's edges into the land, so no gap shows between them: the land, coarser than the road laid on
+  // it, dips under the road's edge in places. There, the land's own colors and light, so the wall reads as the bank
+  // under the road
+  const wall = skirtGeometry(flat, { depth: ROAD_WALL_METERS })
   wall.computeVertexNormals()
   wall.setAttribute('roadPush', new THREE.Float32BufferAttribute(new Float32Array(wall.getAttribute('position').count).fill(1), 1))
-  scene.add(new THREE.Mesh(wall, lab.terrain
-    ? surfaceMaterial(lab.terrain, world, surfaceShades, detail, { ...edges, cutRoad: true }, { side: THREE.DoubleSide })
-    : new THREE.MeshLambertMaterial({ color: palette.mix('road', 'bg', 0.3), side: THREE.DoubleSide })))
-  // else as strips flat on the road's surface
-  if (lab.terrain) return roadColor
-  const edgeLine = paintMaterial({ color: edges.color })
-  scene.add(new THREE.Mesh(roadGeometry(ctx, { from: -1, to: -1 + EDGE_LINE_WIDTH, lift: EDGE_LINE_LIFT_METERS * world.relief, clipMargin: EDGE_LINE_CLIP_METERS }), edgeLine))
-  scene.add(new THREE.Mesh(roadGeometry(ctx, { from: 1 - EDGE_LINE_WIDTH, to: 1, lift: EDGE_LINE_LIFT_METERS * world.relief, clipMargin: EDGE_LINE_CLIP_METERS }), edgeLine))
-  return roadColor
+  land.add(new THREE.Mesh(wall, surfaceMaterial(course.terrain, world, relief, surfaceShades, detail, { ...edges, cutRoad: true }, { side: THREE.DoubleSide })))
+  finishLine(flat)   // the checkered mat on the road's own surface, under the cars
+
+  return {
+    roadColor: palette.color('road'),
+    setElevation(elevation) {
+      land.scale.y = elevation
+      relief.value = elevation
+    },
+  }
 }

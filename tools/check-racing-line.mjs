@@ -1,7 +1,7 @@
-// Self-check of the replay's racing line solver (src/utils/replayLab/racingLine.js) on made-up roads.
+// Self-check of the replay's racing line solver (src/utils/replay/racingLine.js) on made-up roads.
 //   node tools/check-racing-line.mjs
 import assert from 'node:assert/strict'
-import { acrossLimits, racingLine } from '../src/utils/replayLab/racingLine.js'
+import { acrossLimits, racingLine } from '../src/utils/replay/racingLine.js'
 
 const HALF_WIDTH = 8
 // a road down a middle line (points { x, z } a meter apart, heading changes in radians per point): its points with the

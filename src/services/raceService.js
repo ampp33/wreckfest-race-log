@@ -137,39 +137,21 @@ export async function getFastestLapsPerVehicleOnVariation(variationId) {
 
 // One race in full, with its track, car and driver names, for the race page.
 // null when it doesn't exist or RLS hides it (a driver who's gone private).
-export async function getRace(id) {
+export const getRace = id => getRaceWith(id, 'name, slug, track:tracks(name, slug)')
+
+// getRace's race for the replay, in the same one request: its variation also has its route (the road and start/finish
+// line, see tools/extract-track-routes.py) and land (tools/extract-track-terrain.py, a few hundred KB, so only here),
+// and its track its colors for the land (tracks.palette: surface -> hex); each null when there's none.
+export const getReplayRace = id => getRaceWith(id, 'name, slug, route, terrain, track:tracks(name, slug, palette)')
+
+async function getRaceWith(id, variationColumns) {
   const { data, error } = await supabase
     .from('races')
-    .select(`${SELECT}, driver:profiles(display_name), vehicle:vehicles(name), variation:track_variations(name, slug, track:tracks(name, slug))`)
+    .select(`${SELECT}, driver:profiles(display_name), vehicle:vehicles(name), variation:track_variations(${variationColumns})`)
     .eq('id', id)
     .maybeSingle()
   if (error) throw error
   return data && flattenRace(data)
-}
-
-// A variation's track route (its road and start/finish line; see tools/extract-track-routes.py), null when it hasn't
-// been loaded.
-export async function getTrackRoute(variationId) {
-  const { data, error } = await supabase
-    .from('track_variations')
-    .select('route')
-    .eq('id', variationId)
-    .maybeSingle()
-  if (error) throw error
-  return data?.route ?? null
-}
-
-// A variation's land around its road (see tools/extract-track-terrain.py) and its track's colors for it
-// (tracks.palette: surface -> hex): { terrain, palette }, each null when there's none. Kept apart from getTrackRoute:
-// the land is a few hundred KB, fetched only by the replay.
-export async function getTrackLand(variationId) {
-  const { data, error } = await supabase
-    .from('track_variations')
-    .select('terrain, track:tracks(palette)')
-    .eq('id', variationId)
-    .maybeSingle()
-  if (error) throw error
-  return { terrain: data?.terrain ?? null, palette: data?.track?.palette ?? null }
 }
 
 // The lap splits and results roster a `light` list fetch left out.
