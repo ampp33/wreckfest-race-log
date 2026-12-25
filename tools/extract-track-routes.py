@@ -156,7 +156,8 @@ def lz4_block(src, history):
 
 
 def decompress(path, data_start):
-    buf = open(path, "rb").read()
+    """path: a file, or the file's bytes already in memory"""
+    buf = path if isinstance(path, (bytes, bytearray)) else open(path, "rb").read()
     first_len = struct.unpack_from("<I", buf, 12)[0]
     out = lz4_block(buf[data_start:data_start + first_len], b"")
     off = data_start + first_len

@@ -62,34 +62,54 @@ convention — field names must exactly match the SQL parameter names):
 | `server_name`        | string  | no       | Name of the online server the race was run on, exactly as the game reports it — **including** Wreckfest's color codes (`^` followed by one character, e.g. `^2`, `^:`), so the site can strip them or render the colors. Omit it for offline races. At most 256 characters; an empty string is stored as `null`. |
 | `plugin_version`     | string  | no       | Version of the companion plugin making the call (e.g. `"1.4.0"`). Stored privately with the race so we can track which plugin versions users are running, and trace bad or missing data back to the plugin release that sent it. Plugins should always send it. At most 64 characters; an empty string is stored as `null`. |
 | `parts`              | object  | no       | Engine and armor upgrades on the calling player's car, as a single JSON object — see shape below. Stored verbatim as `jsonb`. The same object may also appear in that player's `results_roster` entry. |
-| `replay`             | string  | no       | The race's per-second telemetry for the replay viewer: the replay JSON (below), **gzipped, then base64-encoded**. At most 2 MB gzipped. Stored briefly, then moved to public storage and shown as a camera link on the race. Omit it if the race wasn't recorded. |
+| `replay`             | string  | no       | The race's telemetry for the replay viewer: the replay JSON (below), **gzipped, then base64-encoded**. At most 2 MB gzipped. Stored briefly, then moved to public storage and shown as a camera link on the race. Omit it if the race wasn't recorded. |
 
-#### `replay` file shape (version 3)
+#### `replay` file shape (version 6)
 
-About one sample a second for every racer, timed by the race clock. Racers are in the **same order as
+About four samples a second for every racer, timed by the race clock. Racers are in the **same order as
 `results_roster`** (finishing order), so `racers[i]` is `results_roster[i]`; names, cars and the track come
-from the race, not the file. A racer with no data in a sample has `null` at that index in every array.
+from the race, not the file.
+
+Samples are packed into strings, which gzip to about half the size of lists of numbers: **one character per
+sample**. This one has three samples of one racer:
 
 ```json
-{"version": 3, "t_ms": [336, 1344, 2336], "racers": [
-  {"x": [2870, 2871, 2872], "y": [-11, -11, -11], "z": [892, 893, 899], "kmh": [100, 104, 108],
-   "gear": [3, 3, 3], "pos": [2, 2, 2], "slip": [[1, 1, 6, 5], [0, 1, 4, 4], [0, 0, 3, 2]],
-   "hp": [100, 100, 93], "dmg": [[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [79, 129, 4, 1, 0, 0, 22, 52, 33, 4, 1]],
-   "laps_ms": [66418, 62492, 62343],
-   "resets": [{"t_ms": 1840, "from": [2871, -11, 896], "to": [2851, -10, 880]}]}]}
+{"version": 6, "t_ms": "ɻȣȋ", "racers": [{"laps_ms": [700], "resets": []}],
+ "x": ["6 \uf2ab"], "y": ["#%#"], "z": ["-,#"], "kmh": ["ë%&"], "hdg": ["\u02f1\u02f0%"], "drift": ["#$'"],
+ "vy": ["###"], "pitch": ["###"], "roll": ["###"], "gear": ["$#%"], "pos": ["%#%"], "hp": ["ë 0"],
+ "slip": [["# '", "% )"]], "dmg": [[]]}
 ```
 
-| Field | Notes |
-|---|---|
-| `version` | Layout of this file, currently `3`. The site checks it before reading the rest. Version `2` is the same without `resets`, and version `1` also without `hp` and `dmg`; the site still reads both, but shows no resets for them. |
-| `t_ms` | Race clock (ms since the green light) at each sample. Each sample's lap and time into the lap are rebuilt from it and `laps_ms`. |
-| `x`, `y`, `z` | Position in decimeters, the game's left-handed coordinates (y up). |
-| `kmh`, `gear`, `pos` | Speed (km/h, rounded), gear (-1 reverse, 0 neutral), live race position. |
-| `slip` | Per wheel FL, FR, RL, RR: absolute slip in whole percent (0 gripping, 100 sliding). |
-| `hp` | Health left, whole percent (100 undamaged, 0 wrecked). `null` when unknown. |
-| `dmg` | Damage per damage sector, whole percent: 0 intact, 100 is where the game counts the sector destroyed, and damage keeps adding up past it (values over 100 are normal), in the game's sector order: front left, front right, rear left, rear right, side left, side right, engine, then sectors the game doesn't name (usually 11 in all). `null` when unknown. |
-| `resets` | Each time the game put the racer's car back on the road (theirs or the game's call), in order: `t_ms` the race clock when it landed, `from` where the car was just before (decimeters, as `x`/`y`/`z`), `to` where it was put. Seen as it happens, at the plugin's poll rate, not guessed from the samples. |
-| `laps_ms` | Completed lap times in order, the final lap included: the racer's lap times from the race result when the plugin could resolve them all, otherwise the line crossings seen while recording (which miss the final lap, as the game doesn't report a lap time for it). |
+| Field | Order | Notes |
+|---|---|---|
+| `version` | | Layout of this file, currently `6`. The site checks it before reading the rest. |
+| `t_ms` | 1 | Race clock (ms since the green light) at each sample. Each sample's lap and time into the lap are rebuilt from it and `laps_ms`. |
+| `x`, `y`, `z` | 2 | Position in decimeters, the game's left-handed coordinates (y up). |
+| `kmh`, `pos` | 1 | Speed (km/h, rounded), live race position. |
+| `gear` | 0 | -1 reverse, 0 neutral. |
+| `hdg` | 1 | Where the car points, whole degrees 0..359: 0 = +z, 90 = +x. |
+| `drift` | 1 | Where it moves relative to that, whole degrees -180..180, + to the right. |
+| `pitch`, `roll` | 1 | Whole degrees: nose up +, right side down +. |
+| `vy` | 1 | Vertical speed, decimeters a second, up +. |
+| `slip` | 0 | A string per wheel FL, FR, RL, RR: absolute slip in whole percent (0 gripping, 100 sliding). |
+| `hp` | 1 | Health left, whole percent (100 undamaged, 0 wrecked). `null` when unknown. |
+| `dmg` | 1 | A string per damage sector, whole percent: 0 intact, 100 is where the game counts the sector destroyed, and damage keeps adding up past it (values over 100 are normal), in the game's sector order: front left, front right, rear left, rear right, side left, side right, engine, then sectors the game doesn't name (usually 11 in all). No strings when unknown throughout. |
+| `racers[i].resets` | | Each time the game put the racer's car back on the road (theirs or the game's call), in order: `{"t_ms": 1840, "from": [2871, -11, 896], "to": [2851, -10, 880]}`, `t_ms` the race clock when it landed, `from` where the car was just before (decimeters, as `x`/`y`/`z`), `to` where it was put. Seen as it happens, at the plugin's poll rate, not guessed from the samples. |
+| `racers[i].laps_ms` | | Completed lap times in order, the final lap included: the racer's lap times from the race result when the plugin could resolve them all, otherwise the line crossings seen while recording (which miss the final lap, as the game doesn't report a lap time for it). |
+
+Every other field is a list with an entry per racer. To read a string, take its characters by code point:
+
+1. A space is `null`: no data in that sample. Skip the steps below; the next change is from the last value before it.
+2. Take the code point; subtract 2048 if it's 57344 or more (the surrogates are skipped), then subtract 35.
+3. An even result `c` is `c / 2`, an odd one `-(c + 1) / 2`.
+4. By the field's order that number is the value (0), its change since the last value (1), or the change of that change
+   (2). The last value and change start at 0.
+
+`unpackReplay` in `src/utils/raceReplay.js` does this.
+
+Versions 1 to 5, still read, have plain lists of numbers in each racer instead (`"racers": [{"x": [2870, 2871], ...}]`,
+`slip` and `dmg` a list per sample). Version 5 has the same fields, 4 lacks `pitch`, `roll` and `vy`, 3 also `hdg` and
+`drift`, 2 also `resets`, and 1 also `hp` and `dmg`.
 
 Change the layout → bump `version`, and teach the site's reader (`fromStored` in
 `src/utils/raceReplay.js`) the new version before plugins send it.

@@ -448,9 +448,49 @@ export function lapStart(race, racer, L) {
 // Version 4 adds per sample `hdg` (where the car points, whole degrees 0..359, 0 = +z, 90 = +x) and `drift` (where it
 // moves relative to that, -180..180, + right, 0 below 5 km/h). Lines can be colored by drift; hdg is the replay lab's
 // cars' heading. Version 5 adds `pitch`, `roll` (whole degrees) and `vy` (vertical speed, decimeters a second).
+// Version 6 is version 5 laid out to gzip to half the size; unpackReplay() turns it back.
 const DECIMETERS_PER_METER = 10
 const metersOf = ([x, y, z]) => ({ x: x / DECIMETERS_PER_METER, y: y / DECIMETERS_PER_METER, z: z / DECIMETERS_PER_METER })
+// Version 6's fields and what their characters say: 0 the values, 1 their changes, 2 the changes of their changes. The
+// plugin's PackReplay has the same table: changing it needs a new version.
+const PACKED_FIELDS = { x: 2, y: 2, z: 2, kmh: 1, hdg: 1, drift: 1, vy: 1, pitch: 1, roll: 1, gear: 0, pos: 1, hp: 1, slip: 0, dmg: 1 }
+
+// one string -> its values: a character per sample, a space for null
+function unpackSeries(text, order) {
+  let last = 0, lastChange = 0
+  return Array.from(text, char => {   // by code point, so characters past U+FFFF stay whole
+    if (char === ' ') return null
+    let code = char.codePointAt(0)
+    if (code >= 0xe000) code -= 0x800   // the surrogates are skipped
+    code -= 35                          // counted from '#': 0, -1, 1, -2, 2...
+    const n = code % 2 ? -(code + 1) / 2 : code / 2
+    const value = order === 0 ? n : order === 1 ? last + n : last + lastChange + n
+    lastChange = value - last
+    last = value
+    return value
+  })
+}
+
+export function unpackReplay(file) {
+  const t_ms = unpackSeries(file.t_ms, 1)
+  const racers = file.racers.map((racer, i) => {
+    const out = { ...racer }
+    for (const [name, order] of Object.entries(PACKED_FIELDS)) {
+      const packed = file[name][i]
+      if (typeof packed === 'string') {
+        out[name] = unpackSeries(packed, order)
+        continue
+      }
+      const parts = packed.map(text => unpackSeries(text, order))   // per wheel or damage sector
+      out[name] = t_ms.map((_, k) => (parts.length && parts[0][k] != null ? parts.map(part => part[k]) : null))
+    }
+    return out
+  })
+  return { version: 5, t_ms, racers }
+}
+
 export function fromStored(file, raceRow) {
+  if (file?.version === 6) file = unpackReplay(file)
   const version = file?.version
   if (![1, 2, 3, 4, 5].includes(version) || !Array.isArray(file.t_ms) || !Array.isArray(file.racers)) {
     throw new Error(`replay format ${version} isn't one this page can read; try reloading for a newer version of the site`)

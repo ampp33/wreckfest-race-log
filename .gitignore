@@ -24,3 +24,6 @@ supabase/functions/**/.env*
 /tools/telemetry/
 /tools/track-routes/
 /tools/track-terrain/
+
+# Python bytecode caches
+__pycache__/
