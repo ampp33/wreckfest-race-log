@@ -12,7 +12,7 @@
 //                past the line, unwrapped) and lapEnds[] (race clock at each lap's end)
 //   events       overtakes, hits, resets, laps and finishes, sorted by time, each with where it happened
 // carState(lab, racer, t) -> where a car is and what it is doing at time t.
-import { SUB, at, hasPos, clamp, median } from '../raceReplay.js'
+import { SUB, at, hasPos, clamp, median, sampleAfter } from '../raceReplay.js'
 
 export const SURFACE_STEP_METERS = 1      // with the land known, the road is drawn from points at most this far apart
 const ROAD_SAMPLE_FRACTION = 0.25 // a road laid on the land is measured this far in from each edge (of the way across)
@@ -23,9 +23,6 @@ const HINT_WINDOW_FRAMES = 12      // frames searched either side of a hinted fr
 const LEVEL_TOLERANCE_METERS = 8  // a car further than this above or below a stretch of road isn't on that stretch
 const ROAD_BLEND_METERS = 3        // past the road's edge, the ground eases from the road's surface to the car's own height
 const OFF_ROAD_HOLD_METERS = 15    // further than this past the road's edge, a car's travel along the road isn't counted
-const HEADING_WINDOW_SECONDS = 0.2// a car's heading is its movement over this long either side of the moment
-const MIN_HEADING_MOVE_METERS = 0.3   // less movement than this in the window: the car is stopped, use the road's direction
-const BRAKE_WINDOW_SECONDS = 0.5
 const LAP_TIME_MATCH_SECONDS = 0.5 // the game's lap time and the lap counted on the line are the same lap within this
 const HIT_MIN_HEALTH_LOSS = 3     // health points lost between two samples that count as a hit
 const METERS_PER_KM = 1000, SECONDS_PER_HOUR = 3600
@@ -328,8 +325,7 @@ export function denseTime(lab, j) {
 // the (fractional) dense point at race clock t
 export function denseIndexAt(lab, t) {
   const { T } = lab.race
-  let sample = T.findIndex(time => time > t) - 1
-  if (sample === -2) sample = T.length - 1   // past the end
+  const sample = sampleAfter(T, t) - 1   // past the end: the last sample
   if (sample < 0) return 0
   const step = (T[sample + 1] ?? T[sample]) - T[sample]
   return (sample + (step ? clamp((t - T[sample]) / step, 0, 1) : 0)) * SUB
@@ -380,36 +376,18 @@ export function gapTo(lab, racer, leader, t) {
 }
 
 // ---------------------------------------------------------------- a car at a moment
-// { x, y, z } on the ground, facing (unit x, z: the way the car points -- its movement, turned around in reverse
-// gear), speedKmh, brakingKmhPerSecond (> 0 while slowing), gear, slip (worst wheel, 0..1), health (0..100 or null),
-// position, lap, finished, onRoad, bank, resetAge (seconds since it was last put back, or null), bottomY, climb, angles. null when the car
-// isn't in the race at t.
+// { x, y, z } on the ground, speedKmh, gear, slip (worst wheel, 0..1), health (0..100 or null), position, lap,
+// finished, resetAge (seconds since it was last put back, or null), bottomY, angles. null when the car isn't in the
+// race at t.
 export function carState(lab, racer, t) {
   if (racer.quitAt != null && t >= racer.quitAt) return null
   const sample = at(lab.race, racer, t)
   if (!hasPos(sample)) return null
-  const ground = groundAt(lab, sample)
-  const before = at(lab.race, racer, Math.max(0, t - HEADING_WINDOW_SECONDS))
-  const after = at(lab.race, racer, Math.min(lab.end, t + HEADING_WINDOW_SECONDS))
-  let moving = { x: after.x - before.x, z: after.z - before.z }
-  const moved = Math.hypot(moving.x, moving.z)
-  if (moved >= MIN_HEADING_MOVE_METERS) {
-    moving = { x: moving.x / moved, z: moving.z / moved }
-  } else {
-    const frame = ground.spot?.route.frames[ground.spot.frameIndex]
-    const roadDirection = ground.spot?.route === lab.primary ? lab.travelDirection : 1
-    moving = frame ? { x: frame.forward.x * roadDirection, z: frame.forward.z * roadDirection } : { x: 1, z: 0 }
-  }
-  const reversing = sample.gear < 0 && moved >= MIN_HEADING_MOVE_METERS
-  const speedBefore = at(lab.race, racer, Math.max(0, t - BRAKE_WINDOW_SECONDS))?.speed_kmh ?? sample.speed_kmh
-  const speedAfter = at(lab.race, racer, Math.min(lab.end, t + BRAKE_WINDOW_SECONDS))?.speed_kmh ?? sample.speed_kmh
+  const groundY = groundYAt(lab, racer, sample, t)
   const lastReset = racer.stepReset.findLast(reset => reset && reset.t <= t)
   return {
-    racer, x: ground.x, y: ground.y, z: ground.z, bank: ground.bank, onRoad: ground.onRoad,
-    facing: reversing ? { x: -moving.x, z: -moving.z } : moving,
-    moving, reversing,
+    racer, x: sample.x, y: groundY, z: sample.z,
     speedKmh: sample.speed_kmh ?? 0,
-    brakingKmhPerSecond: (speedBefore - speedAfter) / (2 * BRAKE_WINDOW_SECONDS),
     gear: sample.gear,
     slip: sample.slip ? Math.max(...sample.slip.map(Math.abs)) : 0,
     health: sample.health ?? null,
@@ -417,21 +395,28 @@ export function carState(lab, racer, t) {
     lap: lapAt(lab, racer, t),
     finished: hasFinished(racer, t),
     resetAge: lastReset ? t - lastReset.t : null,
-    // the car's own underside height and its path's climb per meter: where it really is, off the ground over a jump
-    bottomY: bottomYAt(lab, racer, t, sample, ground.y),
-    climb: moved >= MIN_HEADING_MOVE_METERS ? (bottomYAt(lab, racer, t + HEADING_WINDOW_SECONDS, after) - bottomYAt(lab, racer, t - HEADING_WINDOW_SECONDS, before)) / moved : 0,
-    // the car's own orientation as recorded (degrees, see raceReplay.js), or null on replays from before it was
-    angles: sample.yaw == null ? null : { pitch: sample.pitch, roll: sample.roll, yaw: sample.yaw },
+    // the car's own underside height: where it really is, off the ground over a jump
+    bottomY: bottomYAt(lab, racer, t, sample, groundY),
+    // the car's own orientation as recorded (degrees, see raceReplay.js); null on replays from before it was (format
+    // 5), or where a sample lacks one: no car is drawn without it
+    angles: sample.pitch == null || sample.roll == null || sample.yaw == null ? null : { pitch: sample.pitch, roll: sample.roll, yaw: sample.yaw },
   }
 }
 
+// The ground's height under a car's sample at t: the land's when it's known; else the road's, searched for from the
+// racer's own spot on it there (racer.spots), not over the whole road.
+function groundYAt(lab, racer, sample, t) {
+  if (lab.terrain) return lab.terrain.heightAt(sample.x, sample.z)
+  return groundAt(lab, sample, racer.spots[Math.round(denseIndexAt(lab, t))]).y
+}
+
 // A car's underside height at t, `sample` being at(t)'s. Between two samples on the ground it's the replay's own
-// curve; where either is in the air the curve would cut across the jump's landing (or take-off), half a second unseen,
-// so the car follows gravity from the flying sample instead and meets the ground under it where it lands.
-function bottomYAt(lab, racer, t, sample, groundY = groundAt(lab, sample).y) {
+// curve; where either is in the air the curve would cut across the jump's landing (or take-off), unseen between
+// samples, so the car follows gravity from the flying sample instead and meets the ground under it where it lands.
+function bottomYAt(lab, racer, t, sample, groundY) {
   const curveBottom = sample.y - lab.rideHeight
   const { T } = lab.race
-  const after = T.findIndex(time => time > t), before = after - 1
+  const after = sampleAfter(T, t), before = after - 1
   if (before < 0 || !racer.joined[before]) return curveBottom   // outside the recording, or across a reset or gap
   const startsInAir = racer.inAir[before], endsInAir = racer.inAir[after]
   if (!startsInAir && !endsInAir) return curveBottom
@@ -444,23 +429,11 @@ function bottomYAt(lab, racer, t, sample, groundY = groundAt(lab, sample).y) {
   return Math.max(groundY, flightBottom(lab, racer, flying, t) - stillAbove * towardLanded)
 }
 
-// the underside height at t of a car flying through sample i, under gravity alone
+// the underside height at t of a car flying through sample i, under gravity alone, from its recorded vertical speed
+// (format 5 on; none before, whose cars aren't drawn)
 function flightBottom(lab, racer, i, t) {
   const since = t - lab.race.T[i]
-  return racer.rows[i].y - lab.rideHeight + verticalSpeed(lab, racer, i) * since - GRAVITY / 2 * since * since
-}
-
-// A car's vertical speed (m/s, up +) at sample i: the recorded one, else the one whose gravity arc runs from sample i
-// to its neighbor in the air (both neighbors', averaged, when both are; either, when neither is).
-function verticalSpeed(lab, racer, i) {
-  const row = racer.rows[i]
-  if (row.vy != null) return row.vy
-  const { T } = lab.race
-  const fromPrevious = racer.joined[i - 1] ? (row.y - racer.rows[i - 1].y) / (T[i] - T[i - 1]) - GRAVITY * (T[i] - T[i - 1]) / 2 : null
-  const fromNext = racer.joined[i] ? (racer.rows[i + 1].y - row.y) / (T[i + 1] - T[i]) + GRAVITY * (T[i + 1] - T[i]) / 2 : null
-  const flying = [racer.inAir[i - 1] && fromPrevious, racer.inAir[i + 1] && fromNext].filter(speed => speed != null && speed !== false)
-  const estimates = flying.length ? flying : [fromPrevious, fromNext].filter(speed => speed != null)
-  return estimates.length ? estimates.reduce((sum, speed) => sum + speed, 0) / estimates.length : 0
+  return racer.rows[i].y - lab.rideHeight + (racer.rows[i].vy ?? 0) * since - GRAVITY / 2 * since * since
 }
 
 export const metersPerSecond = kmh => kmh * METERS_PER_KM / SECONDS_PER_HOUR

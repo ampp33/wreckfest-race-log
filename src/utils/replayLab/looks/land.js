@@ -6,7 +6,7 @@
 import * as THREE from 'three'
 import { TERRAIN_SURFACES } from '../../raceReplay.js'
 import { roadGeometry, skirtGeometry, finishLine, paintMaterial, badges, boxCarGeometry, carMeshes, carTones, eventRings, resetArcs, together } from '../labKit.js'
-import { roadRows, onSurface, lerpPoint, SURFACE_STEP_METERS } from '../labData.js'
+import { roadRows, lerpPoint, SURFACE_STEP_METERS } from '../labData.js'
 import { acrossLimits, racingLine } from '../racingLine.js'
 import { carGeometryByName } from '../carModels.js'
 
@@ -25,10 +25,13 @@ const PAINTED_LINE_METERS = 0.5      // each line's width, just inside the outli
 const OUTLINE_TEXEL_METERS = 0.5     // the outline's distance grid: a texel this many meters across...
 const OUTLINE_MAX_TEXELS = 4096      // ...unless the roads span more texels than this: then wider
 const OUTLINE_BAND_METERS = 2        // distances kept this far either side of the outline (the line needs only its width)
-// The land paints no lines and, inside the outline, is drawn as if this much further from the camera: its coarse
-// facets, poking up through the road, would cover the road and its lines, so the road wins there; but where the road
-// doesn't cover it (seen low, past the road's edge) the land still shows, not a hole into the void under the map
+// The land paints no lines and, by the road, is drawn as if this much further from the camera: its coarse facets,
+// poking up through the road, would cover the road and its lines, so the road wins there; but where the road doesn't
+// cover it (seen low, past the road's edge) the land still shows, not a hole into the void under the map. Pushed at
+// every land point within ROAD_PUSH_REACH_CELLS land cells of the road, so each facet that may reach under it is
+// pushed whole (its corners lie up to 1.5 cells apart, with JITTER); the walls down the road's edges, all of them.
 const LAND_PUSH_BACK_METERS = 3
+const ROAD_PUSH_REACH_CELLS = 1.5, ROAD_PUSH_PROBES = 5   // probes per side, across that reach either way
 const LAND_RADII = 1.25              // the land reaches this far from the track's middle, in track radii
 const HEIGHT_SAMPLE_EVERY = 3        // every nth road frame is a height sample
 const NEARNESS_POWER = 3             // how sharply a sample's pull on the terrain falls with distance
@@ -93,7 +96,9 @@ const STREAK_SPREAD = 0.7                     // its lane's share of the half-wi
 const STREAK_DRIFT = [0.3, 1.2]               // how far its line wanders across, meters either way...
 const STREAK_DRIFT_METERS = [80, 240]         // ...over this many meters along the road
 const STREAK_GAP_METERS = [30, 120]           // it fades in and out along the road over about this many meters
-const STREAK_LIFT_METERS = 0.02               // over the road's surface (under the edge lines)
+// the streaks' texture: texels across the road (the narrowest streak, 0.3 m, is ~10 across a 15 m road), and along it
+// per meter of the longest route (streaks change slowly along the road); fewer along if that's past the GPU's limit
+const STREAK_TEXELS_ACROSS = 512, STREAK_TEXELS_PER_METER = 2
 // off asphalt a streak doesn't leave rubber, it packs the ground down darker and deeper in its own color: the surface
 // is multiplied by its own middle shade, scaled so that shade's strongest channel is this (brown × brown: a richer,
 // darker brown, not a gray one); streaks over one another deepen it further
@@ -291,25 +296,34 @@ function surfaceMaterial(terrain, world, surfaceShades, detail, edges, options) 
   const outline = edges.outline.place
   const outlinePlace = new THREE.Vector4(outline.x, origin.x * outline.x + outline.y, -outline.z, origin.z * outline.z + outline.w)
   const material = new THREE.MeshLambertMaterial(options)
-  // three.js shares a compiled shader between materials with the same onBeforeCompile: the cut makes it another
-  material.customProgramCacheKey = () => (edges.cutRoad ? 'land-cut' : 'land-whole')
+  // three.js shares a compiled shader between materials with the same onBeforeCompile: the cut, or the streaks, make it another
+  material.customProgramCacheKey = () => (edges.cutRoad ? 'land-cut' : edges.streaks ? 'land-whole-streaks' : 'land-whole')
   material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, {
       surfaceShares: { value: packs[0] }, moreSurfaceShares: { value: packs[1] }, surfaceShades: { value: colors },
       surfacePlace: { value: place }, surfaceGridSize: { value: new THREE.Vector2(columns, rows) },
       groundDetail: { value: detail }, relief: { value: world.relief },
       roadOutline: { value: edges.outline.texture }, outlinePlace: { value: outlinePlace }, edgeColor: { value: edges.color },
+      roadStreaks: { value: edges.streaks ?? null },
     })
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nuniform vec4 surfacePlace;\nvarying vec2 vSurfacePlace;\nvarying vec2 vGround;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurfacePlace = vec2(transformed.x * surfacePlace.x + surfacePlace.y, transformed.z * surfacePlace.z + surfacePlace.w);\nvGround = transformed.xz;')
+      .replace('#include <common>', '#include <common>\nuniform vec4 surfacePlace;\nuniform float relief;\nattribute float roadPush;\nvarying vec2 vSurfacePlace;\nvarying vec2 vGround;\nvarying vec2 vRoadUv;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurfacePlace = vec2(transformed.x * surfacePlace.x + surfacePlace.y, transformed.z * surfacePlace.z + surfacePlace.w);\nvGround = transformed.xz;\nvRoadUv = uv;')
+      // the cut land's points by the road (roadPush 1) drawn as if LAND_PUSH_BACK_METERS further from the camera, at
+      // the same place on screen: done per point rather than per pixel (gl_FragDepth), which would turn off the GPU's
+      // early depth test for all of the land
+      .replace('#include <project_vertex>', `#include <project_vertex>
+${edges.cutRoad ? `if (roadPush > 0.5) {
+  vec4 pushedClip = projectionMatrix * vec4(mvPosition.xyz - vec3(0.0, 0.0, ${LAND_PUSH_BACK_METERS.toFixed(1)} * relief), 1.0);   // view space looks down -z
+  gl_Position.z = pushedClip.z / pushedClip.w * gl_Position.w;
+}` : ''}`)
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
-uniform sampler2D surfaceShares, moreSurfaceShares, groundDetail, roadOutline;
+uniform sampler2D surfaceShares, moreSurfaceShares, groundDetail, roadOutline, roadStreaks;
+varying vec2 vRoadUv;   // the road's (see roadGeometry): where it is on roadStreaks
 uniform vec4 outlinePlace;
 uniform vec3 edgeColor;
 uniform float relief;   // the scene's heights per game meter
-uniform mat4 projectionMatrix;   // (three.js gives it to the vertex shader only)
 uniform vec3 surfaceShades[${MAX_SURFACES * SHADES}];
 uniform vec2 surfaceGridSize;
 varying vec2 vSurfacePlace;
@@ -339,17 +353,23 @@ vec4 splineWeights(float fraction) {
   return vec4(first, second, third, 6.0 - first - second - third) / 6.0;
 }
 // A texture read on the B-spline through the 4x4 texels around: four of the GPU's own in-between reads, each placed
-// between a pair of texels so its blend is that pair's weights (the usual trick, GPU Gems 2 ch. 20).
-vec4 smoothRead(sampler2D grid, vec2 place) {
-  vec2 texel = place * surfaceGridSize - 0.5;
+// between a pair of texels so its blend is that pair's weights (the usual trick, GPU Gems 2 ch. 20). Every grid
+// texture (the surfaces' shares, the ground's detail) is the same grid read at the same place, so the reads' places
+// and blends are worked out once a pixel (placeGridReads) and shared.
+vec4 gridReads;          // the four reads' places: (x, x, z, z)
+vec2 gridReadBlends;     // and how far toward the first of each pair, along x and z
+void placeGridReads() {
+  vec2 texel = vSurfacePlace * surfaceGridSize - 0.5;
   vec2 fraction = fract(texel);
   texel -= fraction;
   vec4 acrossX = splineWeights(fraction.x), acrossZ = splineWeights(fraction.y);
   vec4 pairWeights = vec4(acrossX.xz + acrossX.yw, acrossZ.xz + acrossZ.yw);
-  vec4 reads = (texel.xxyy + vec2(-0.5, 1.5).xyxy + vec4(acrossX.yw, acrossZ.yw) / pairWeights) / surfaceGridSize.xxyy;
-  float towardFirstX = pairWeights.x / (pairWeights.x + pairWeights.y), towardFirstZ = pairWeights.z / (pairWeights.z + pairWeights.w);
-  return mix(mix(texture2D(grid, reads.yw), texture2D(grid, reads.xw), towardFirstX),
-             mix(texture2D(grid, reads.yz), texture2D(grid, reads.xz), towardFirstX), towardFirstZ);
+  gridReads = (texel.xxyy + vec2(-0.5, 1.5).xyxy + vec4(acrossX.yw, acrossZ.yw) / pairWeights) / surfaceGridSize.xxyy;
+  gridReadBlends = vec2(pairWeights.x / (pairWeights.x + pairWeights.y), pairWeights.z / (pairWeights.z + pairWeights.w));
+}
+vec4 smoothRead(sampler2D grid) {
+  return mix(mix(texture2D(grid, gridReads.yw), texture2D(grid, gridReads.xw), gridReadBlends.x),
+             mix(texture2D(grid, gridReads.yz), texture2D(grid, gridReads.xz), gridReadBlends.x), gridReadBlends.y);
 }
 // A layer of value noise this many meters across, faded to its middle where a screen pixel covers more than half of it
 // (so it doesn't shimmer zoomed out)
@@ -358,13 +378,11 @@ float grain(float meters, float seed) {
   float fade = 1.0 - smoothstep(meters * 0.25, meters * 0.5, footprint);
   return (valueNoise(vGround / meters + seed) - 0.5) * fade;
 }
-// the ground's detail here (see groundDetail); none past the grid's edge, where reads would smear its last row outward
+// whether this pixel is on the land's grid: past its edge the reads would smear its last row outward
 bool onGrid() { return all(greaterThan(vSurfacePlace, vec2(0.0))) && all(lessThan(vSurfacePlace, vec2(1.0))); }
-vec4 detailAt() { return onGrid() ? smoothRead(groundDetail, vSurfacePlace) : vec4(0.0); }
-// The surface color with the ground's detail on it: fine grain, bare rock on steep banks, hollows darker and ridges
-// lighter, the routes' worn middles darker.
-vec3 groundTone(vec3 color) {
-  vec4 detail = detailAt();
+// The surface color with the ground's detail on it (see groundDetail; read once a pixel, at the start of main):
+// fine grain, bare rock on steep banks, hollows darker and ridges lighter, the routes' worn middles darker.
+vec3 groundTone(vec3 color, vec4 detail) {
   float steep = smoothstep(${ROCK_FROM_SLOPE.toFixed(2)}, ${ROCK_FULL_SLOPE.toFixed(2)}, length(detail.xy));
   vec3 rock = mix(vec3(dot(color, vec3(0.299, 0.587, 0.114)) * ${ROCK_LIGHTER.toFixed(2)}), color, ${ROCK_KEEPS_COLOR.toFixed(2)});
   color = mix(color, rock, steep);
@@ -386,8 +404,8 @@ float edgeLine() {
   float onLine = min(pastEdge + halfPixel, 0.0) - max(pastEdge - halfPixel, -${PAINTED_LINE_METERS.toFixed(2)});
   return clamp(onLine / (2.0 * halfPixel), 0.0, 1.0);
 }
-vec3 surfaceColor() {
-  vec4 first = smoothRead(surfaceShares, vSurfacePlace), more = smoothRead(moreSurfaceShares, vSurfacePlace);
+vec3 surfaceColor(vec4 detail) {
+  vec4 first = smoothRead(surfaceShares), more = smoothRead(moreSurfaceShares);
   float share[${MAX_SURFACES}] = float[](first.r, first.g, first.b, first.a, more.r, more.g, more.b, more.a);
   float best = -1.0, next = -1.0;
   int bestSurface = 0, nextSurface = 0;
@@ -400,20 +418,23 @@ vec3 surfaceColor() {
   float clear = clamp(lead / max(fwidth(lead), 1e-5), 0.0, 1.0);
   float amount = patches();
   vec3 bestColor = shadeOf(bestSurface, amount), nextColor = shadeOf(nextSurface, amount);
-  return groundTone(mix(mix(bestColor, nextColor, 0.5), bestColor, clear));
+  return groundTone(mix(mix(bestColor, nextColor, 0.5), bestColor, clear), detail);
 }`)
-      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= surfaceColor();')
+      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= surfaceColor(gridDetail);')
+      // the grid's reads placed, and the ground's detail read, once for the whole pixel
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
-${edges.cutRoad ? `float pushBack = pastRoadEdge() < 0.0 ? ${LAND_PUSH_BACK_METERS.toFixed(1)} * relief : 0.0;
-vec4 pushedClip = projectionMatrix * vec4(-vViewPosition - vec3(0.0, 0.0, pushBack), 1.0);   // view space looks down -z
-gl_FragDepth = pushBack > 0.0 ? 0.5 + 0.5 * pushedClip.z / pushedClip.w : gl_FragCoord.z;` : ''}`)
-      // the lines unlit, as paint over the road was
+placeGridReads();
+bool onGridHere = onGrid();
+vec4 gridDetail = onGridHere ? smoothRead(groundDetail) : vec4(0.0);`)
+      // on the road: its streaks multiplied into the lit color (baked as on-screen sRGB factors, so turned back to the
+      // linear color here; see tireStreaks), then the lines unlit, as paint over it was
       .replace('#include <opaque_fragment>', `#include <opaque_fragment>
-${edges.cutRoad ? '' : 'gl_FragColor.rgb = mix(gl_FragColor.rgb, edgeColor, edgeLine());'}`)
+${edges.cutRoad ? '' : `${edges.streaks ? 'gl_FragColor.rgb *= sRGBTransferEOTF(vec4(texture2D(roadStreaks, vRoadUv).rgb, 1.0)).rgb;' : ''}
+gl_FragColor.rgb = mix(gl_FragColor.rgb, edgeColor, edgeLine());`}`)
       // lit by the land's own slope there (the detail texture's), not the mesh's coarser facets; past the grid, the mesh's
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-if (onGrid()) {
-  vec2 slope = detailAt().xy;
+if (onGridHere) {
+  vec2 slope = gridDetail.xy;
   // the scene's z runs against the game's, its heights are relief times the game's
   vec3 sceneNormal = normalize(vec3(-relief * slope.x, 1.0, relief * slope.y));
   normal = normalize((viewMatrix * vec4(sceneNormal, 0.0)).xyz);
@@ -436,8 +457,9 @@ function paintFacets(geometry, colorAt) {
   return facets
 }
 
-// Tire streaks and darker corners, as one see-through mesh over the road: dark (streakColorAt) at each point's own opacity. Per
-// route, a soft band over its worn middle, as dark as the road there is a corner (cornerness), and STREAKS_PER_ROUTE
+// Tire streaks and darker corners, baked into a texture over the road (a render target: its uv as roadGeometry's
+// stackRoutes lays it out; each texel the factor to multiply the road's color by): dark (streakColorAt) at each point's
+// own opacity. Per route, a soft band over its worn middle, as dark as the road there is a corner (cornerness), and STREAKS_PER_ROUTE
 // thin strips, each a car's line: from its own place across the road, wandering slowly from side to side, fading in
 // and out along it, darker in corners. Each strip is soft-edged: clear at its sides, darkest down its middle.
 const STREAK_SMOOTH_METERS = 12  // the road the streaks follow: its edges averaged over this many meters either way
@@ -464,8 +486,7 @@ function smoothRows(rows) {
   })
 }
 function tireStreaks(ctx, surfaceShades) {
-  const { lab, world } = ctx
-  const lift = STREAK_LIFT_METERS * world.relief
+  const { lab, renderer } = ctx
   const positions = [], colors = [], indices = []
   // the streaks' color by what the road is made of there, multiplied into the road (see the material below): black on
   // asphalt (rubber), else the surface's own color, deepening it (packed dirt; DIRT_STREAK_STRONGEST)
@@ -474,7 +495,13 @@ function tireStreaks(ctx, surfaceShades) {
     const shade = surfaceShades[surface][1].toArray(), strongest = Math.max(...shade) || 1
     return shade.map(channel => channel / strongest * DIRT_STREAK_STRONGEST)
   }
-  const streakColors = TERRAIN_SURFACES.map(surface => (surface === 'asphalt' ? [0, 0, 0] : ownTint(surface)))
+  // as the screen has them (sRGB): the bake multiplies them in as the streaks once did over the drawn road
+  const onScreen = ([red, green, blue]) => {
+    const color = {}
+    new THREE.Color().setRGB(red, green, blue, THREE.LinearSRGBColorSpace).getRGB(color, THREE.SRGBColorSpace)
+    return [color.r, color.g, color.b]
+  }
+  const streakColors = TERRAIN_SURFACES.map(surface => onScreen(surface === 'asphalt' ? [0, 0, 0] : ownTint(surface)))
   // each surface's color by its share there, blended between the land's grid points: the nearest point's main surface
   // alone switched the color in square blocks, one per grid cell, where a streak runs from asphalt onto dirt
   const streakColorAt = ({ x, z }) => {
@@ -489,26 +516,27 @@ function tireStreaks(ctx, surfaceShades) {
   }
   const random = seededRandom(lab.routes.length * 7919 + lab.routes[0].frames.length)
   const between = ([low, high]) => low + (high - low) * random()
-  // a strip through rows (each { left, right }): at each, points at `across` (-1 left edge .. 1 right) and opacities
-  const addStrip = (rows, acrossAndOpacity) => {
+  // a strip through rows (each { left, right, station }): at each, points at `across` (-1 left edge .. 1 right) and
+  // opacities. Laid out on the road's texture (the road's uv: x across, y along; alongUv: a station's y)
+  const addStrip = (rows, alongUv, acrossAndOpacity) => {
     let first = -1, columns = 0
     rows.forEach((row, k) => {
       const points = acrossAndOpacity(row, k)
       if (k === 0) { first = positions.length / 3; columns = points.length }
       for (const { across, opacity } of points) {
-        const ground = onSurface(lab, lerpPoint(row.left, row.right, (across + 1) / 2))
-        const point = world.point(ground)
-        positions.push(point.x, point.y + lift, point.z)
-        colors.push(...streakColorAt(ground), opacity)
+        positions.push((across + 1) / 2, alongUv(row.station), 0)
+        colors.push(...streakColorAt(lerpPoint(row.left, row.right, (across + 1) / 2)), opacity)
       }
       if (k === 0) return
       const before = first + (k - 1) * columns, here = before + columns
       for (let column = 0; column < columns - 1; column++) indices.push(before + column, before + column + 1, here + column, before + column + 1, here + column + 1, here + column)
     })
   }
-  for (const route of lab.routes) {
-    // every one of roadRows' lines (a meter apart), as the road has: sparser, the road's bumps poke through. A loop's
-    // are padded with the road either side of its join, so the smoothing sees across it and the ends meet.
+  for (const [routeIndex, route] of lab.routes.entries()) {
+    // as roadGeometry's stackRoutes lays the routes on the texture
+    const alongUv = station => (routeIndex + station / route.length) / lab.routes.length
+    // every one of roadRows' lines (a meter apart), as the road has. A loop's are padded with the road either side of
+    // its join, so the smoothing sees across it and the ends meet.
     const roadLines = roadRows(lab, route)
     const pad = route.loop ? STREAK_SMOOTH_METERS + 2 * CORNER_SMOOTH_METERS + 3 * RACING_LINE_REACH_METERS : 0
     const before = roadLines.slice(0, -1).filter(row => row.station > route.length - pad).map(row => ({ ...row, station: row.station - route.length }))
@@ -559,7 +587,7 @@ function tireStreaks(ctx, surfaceShades) {
     // every SURFACE_STEP_METERS across, as the road has, so it lies on the road's bumps rather than cutting under them
     const widest = Math.max(...rows.map(row => Math.hypot(row.right.x - row.left.x, row.right.z - row.left.z)))
     const bandPoints = Math.max(3, Math.ceil(widest / SURFACE_STEP_METERS) + 1)
-    addStrip(rows, (_, k) => {
+    addStrip(rows, alongUv, (_, k) => {
       const middle = Math.max(-1, Math.min(1, racing[k])), darkest = CORNER_DARKER * corner[k]
       return Array.from({ length: bandPoints }, (_, p) => {
         const across = -1 + 2 * p / (bandPoints - 1)
@@ -577,7 +605,7 @@ function tireStreaks(ctx, surfaceShades) {
       // width would swing far on a wide road), smoothed and kept STREAK_EDGE_GAP_METERS off the edges
       const lanes = points.map((point, k) => commitment * racingMeters[k] + middle * halfWidths[k] + drift * Math.sin(turn(point.station, driftMeters) + driftPhase))
       const line = shareOfWidth(lineThrough(lanes, () => widthMeters / 2 + STREAK_EDGE_GAP_METERS, STREAK_LANE_REACH_METERS))
-      addStrip(rows, (row, k) => {
+      addStrip(rows, alongUv, (row, k) => {
         const halfWidth = Math.hypot(row.right.x - row.left.x, row.right.z - row.left.z) / 2
         const showing = THREE.MathUtils.smoothstep(0.5 + 0.5 * Math.sin(turn(row.station, gapMeters) + gapPhase), 0.25, 0.6)
         const darkest = opacity * showing * (1 + CORNER_STREAKS_DARKER * corner[k])
@@ -590,16 +618,33 @@ function tireStreaks(ctx, surfaceShades) {
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 4))
   geometry.setIndex(indices)
-  // Multiplied into what's under it rather than laid over it: the road below is lit (a low sun can make a dirt road as
-  // dark as a streak's own color, and a streak laid over it then barely showed), so each streak darkens it by its share,
-  // tinted by its color, however it's lit: road × (1 - opacity + opacity × color). Black (asphalt) is as before.
-  return new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
-    vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, ...ROAD_ON_TOP,
+  // Each streak is multiplied into the road rather than laid over it: the road is lit (a low sun can make a dirt road as
+  // dark as a streak's own color, and a streak laid over it then barely showed), so each darkens it by its share,
+  // tinted by its color, however it's lit: road × (1 - opacity + opacity × color). Baked once: drawn with that blend
+  // onto white, the texture holds every streak's factors multiplied together, for the road's shader to multiply in.
+  const material = new THREE.MeshBasicMaterial({
+    vertexColors: true, transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
     premultipliedAlpha: true,   // the shader's color × opacity, for the factors below
     blending: THREE.CustomBlending, blendEquation: THREE.AddEquation,
     blendSrc: THREE.DstColorFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
-    blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,   // the canvas's own alpha untouched
-  }))
+    blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+  })
+  const longest = Math.max(...lab.routes.map(route => route.length))
+  const target = new THREE.WebGLRenderTarget(STREAK_TEXELS_ACROSS,
+    Math.min(renderer.capabilities.maxTextureSize, Math.ceil(longest * STREAK_TEXELS_PER_METER) * lab.routes.length),
+    { depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter })
+  target.texture.anisotropy = renderer.capabilities.getMaxAnisotropy()
+  const scene = new THREE.Scene()
+  scene.add(new THREE.Mesh(geometry, material))
+  const before = { target: renderer.getRenderTarget(), color: renderer.getClearColor(new THREE.Color()), alpha: renderer.getClearAlpha() }
+  renderer.setRenderTarget(target)
+  renderer.setClearColor(0xffffff, 1)
+  renderer.render(scene, new THREE.OrthographicCamera(0, 1, 1, 0, -1, 1))   // the texture's (u, v) square
+  renderer.setRenderTarget(before.target)
+  renderer.setClearColor(before.color, before.alpha)
+  geometry.dispose()
+  material.dispose()
+  return target
 }
 
 // How much of a corner the road is at each of its lines across (rows: { left, right, station }), 0..1: its turn per
@@ -742,8 +787,20 @@ export function buildLand(ctx) {
   }
   const heightAt = lab.terrain ? gameLand : guessedLand(lab, world)
   const drop = lab.terrain ? 0 : TERRAIN_DROP_METERS * world.relief   // the game's land is where the road is: no drop
+  // with the game's land: whether the land is pushed back behind the road at a scene point (see
+  // LAND_PUSH_BACK_METERS): the road within ROAD_PUSH_REACH_CELLS land cells of it, on a square of probes
+  const probeReach = ROAD_PUSH_REACH_CELLS * cell, probeStep = 2 * probeReach / (ROAD_PUSH_PROBES - 1)
+  const nearRoad = (x, z) => {
+    for (let across = 0; across < ROAD_PUSH_PROBES; across++) {
+      for (let along = 0; along < ROAD_PUSH_PROBES; along++) {
+        const ground = world.ground(x - probeReach + across * probeStep, z - probeReach + along * probeStep)
+        if (onRoad(ground.x, ground.z)) return true
+      }
+    }
+    return false
+  }
   const pointsPerSide = cells + 1
-  const positions = []
+  const positions = [], roadPush = []
   for (let row = 0; row < pointsPerSide; row++) {
     for (let column = 0; column < pointsPerSide; column++) {
       const gridX = -reach + (column + (scatter(column, row) - 0.5) * JITTER) * cell
@@ -752,6 +809,7 @@ export function buildLand(ctx) {
       const pullIn = Math.min(1, reach / Math.hypot(gridX, gridZ))
       const x = gridX * pullIn, z = gridZ * pullIn
       positions.push(x, heightAt(x, z) - drop, z)
+      if (lab.terrain) roadPush.push(nearRoad(x, z) ? 1 : 0)
     }
   }
   let lowest = Infinity, highest = -Infinity   // (a loop: too many points to spread into Math.min)
@@ -774,6 +832,7 @@ export function buildLand(ctx) {
   }
   const gridGeometry = new THREE.BufferGeometry()
   gridGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  if (lab.terrain) gridGeometry.setAttribute('roadPush', new THREE.Float32BufferAttribute(roadPush, 1))
   gridGeometry.setIndex(indices)
   // the game's land is smooth, its shade blended between corners (surfaceMaterial lights it by the land's own finer
   // slopes); a guessed land keeps its facets
@@ -790,15 +849,19 @@ export function buildLand(ctx) {
   const roadColor = palette.color('road')
   // faceted like the land, so each jump's face and back catch the sun differently; with the game's land, painted by
   // what the road is made of there and lit by its slopes (worked out as the land's are)
-  scene.add(new THREE.Mesh(roadGeometry(ctx), lab.terrain
-    ? surfaceMaterial(lab.terrain, world, surfaceShades, detail, edges, { color: white.clone().lerp(black, ROAD_DARKER), side: THREE.DoubleSide, ...ROAD_ON_TOP })
-    : new THREE.MeshLambertMaterial({ color: roadColor, flatShading: true, side: THREE.DoubleSide })))
-  if (lab.terrain) scene.add(tireStreaks(ctx, surfaceShades))
+  // its tire streaks, baked (tireStreaks), with the land; the texture goes when the road's material does
+  const streaks = lab.terrain && tireStreaks(ctx, surfaceShades)
+  const roadMaterial = lab.terrain
+    ? surfaceMaterial(lab.terrain, world, surfaceShades, detail, { ...edges, streaks: streaks.texture }, { color: white.clone().lerp(black, ROAD_DARKER), side: THREE.DoubleSide, ...ROAD_ON_TOP })
+    : new THREE.MeshLambertMaterial({ color: roadColor, flatShading: true, side: THREE.DoubleSide })
+  if (streaks) roadMaterial.addEventListener('dispose', () => streaks.dispose())
+  scene.add(new THREE.Mesh(roadGeometry(ctx, { stackRoutes: true }), roadMaterial))
   // walls down the road's edges into the land, so no gap shows between them: a guessed land may lie a little off; the
   // game's land, coarser than the road laid on it, dips under the road's edge in places. There, the land's own colors
   // and light, so the wall reads as the bank under the road
   const wall = skirtGeometry(ctx, { depth: ROAD_WALL_METERS * world.relief })
   wall.computeVertexNormals()
+  wall.setAttribute('roadPush', new THREE.Float32BufferAttribute(new Float32Array(wall.getAttribute('position').count).fill(1), 1))
   scene.add(new THREE.Mesh(wall, lab.terrain
     ? surfaceMaterial(lab.terrain, world, surfaceShades, detail, { ...edges, cutRoad: true }, { side: THREE.DoubleSide })
     : new THREE.MeshLambertMaterial({ color: palette.mix('road', 'bg', 0.3), side: THREE.DoubleSide })))

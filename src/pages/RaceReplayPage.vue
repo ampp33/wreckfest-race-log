@@ -180,7 +180,8 @@
         <div class="legend">
           <span class="ov">Display Mode<InfoTip :text="HELP.scene" /></span>
           <div id="scene" class="grid2" role="group" aria-label="Display mode">
-            <button v-for="[v, l] in SCENES" :key="v" :class="{ on: scene === v }" @click="scene = v">{{ l }}</button>
+            <button v-for="[v, l] in SCENES" :key="v" :class="{ on: shownScene === v }" :disabled="v === 'cars' && !hasCars"
+                    :title="v === 'cars' && !hasCars ? NO_CARS : ''" @click="scene = v">{{ l }}</button>
           </div>
         </div>
         <div class="legend">
@@ -523,6 +524,12 @@ const tuneTxt = t => { const v = t && [t.suspension, t.gear_ratio, t.differentia
 const scaleMax = reactive({ slip: 0.5, drift: 30, speed: 200 })
 const elevation = ref(2), camMode = ref('free')
 const scene = ref('cars')   // the map shows the cars on the land ('cars'), or the racers' lines and dots on it ('path')
+// The cars need each car's recorded angles (replay format 5 on); an older replay, or a dropped collector file, shows
+// its paths only, whatever the viewer picked
+const CARS_FROM_VERSION = 5
+const NO_CARS = 'This replay was recorded with an older version of the plugin, so it can only show paths'
+const hasCars = computed(() => (race.value?.version ?? 0) >= CARS_FROM_VERSION)
+const shownScene = computed(() => (hasCars.value ? scene.value : 'path'))
 const shift = ref(0)              // seconds added to the compare racer's times, on the charts only
 const hover = ref(null)           // { ri, tt, x, y }: racer index + exact time under the pointer on the map
 const chartT = ref(null)          // race time under the pointer on a chart, marked on the map
@@ -802,8 +809,19 @@ const labelsOn = computed(() => racers.value.filter(racer => labeled.has(racer.s
 // the header buttons' look: solid when every racer is on, faded when some are, faint when none are
 const onLevel = n => (racers.value.length && n === racers.value.length ? 'all' : n ? 'some' : 'none')
 
+// The Live timing table follows the clock about TABLE_STEP_MS apart while the replay plays, not every frame: it's a
+// row of cells per racer, re-rendered each time. Paused, it's always at the clock.
+const TABLE_STEP_MS = 100
+const tableT = ref(0)
+let tableSteppedAt = 0
+watch([t, playing], ([now]) => {
+  const ms = performance.now()
+  if (playing.value && ms - tableSteppedAt < TABLE_STEP_MS) return
+  tableSteppedAt = ms
+  tableT.value = now
+})
 const timingRows = computed(() => racers.value
-  .map(racer => ({ racer, sample: at(race.value, racer, t.value) }))
+  .map(racer => ({ racer, sample: at(race.value, racer, tableT.value) }))
   .filter(o => o.sample)
   .sort((a, b) => a.sample.position - b.sample.position))
 
@@ -886,7 +904,7 @@ const view = () => ({
   race: race.value, t: t.value, focus: focus.value, compare: compare.value, spotlight: spotlight.value, traceMode: traceMode.value,
   scaleMax: scaleMax[traceMode.value], hiddenLines, hiddenDots, labeled, hover: hover.value, chartMarks: chartMarks.value,
   inactivePaths: paths.inactive, allLaps: paths.allLaps, highlightAll: paths.highlightAll, elevation: elevation.value, fmtSpeed, slipApprox, area: viewArea(),
-  scene: scene.value, dark: prefsStore.darkMode,
+  scene: shownScene.value, dark: prefsStore.darkMode,
 })
 const onHover = (hit, x, y) => { hover.value = hit ? { ...hit, x, y } : null }
 
@@ -1212,6 +1230,7 @@ button, select { font: 500 12px/1 var(--body); letter-spacing: .2em; text-transf
   border: 1px solid var(--line); min-height: 36px; padding: 0 12px; cursor: pointer; border-radius: 0; }
 select { letter-spacing: normal; text-transform: none; font-size: 15px; background: var(--panel); min-width: 0; max-width: 100%; }
 button:hover, select:hover { border-color: var(--muted); }
+button:disabled { opacity: .4; cursor: default; border-color: var(--line); }
 button:focus-visible, select:focus-visible, input:focus-visible, canvas:focus-visible, tr:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 button.on { background: var(--fg); color: var(--panel); border-color: var(--fg); }
 #zin, #zout { font-size: 20px; letter-spacing: 0; }

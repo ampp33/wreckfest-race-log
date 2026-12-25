@@ -28,9 +28,6 @@
           </select>
         </label>
         <button type="button" :class="{ on: follow }" title="Keep the focus racer in the middle (F)" @click="follow = !follow">Follow</button>
-        <span class="angles" :title="hasAngles ? 'Draw cars with their recorded angle; off, it is guessed from the ground and their movement' : 'This replay has no recorded angles (plugin v4 on)'">
-          <button v-for="angle in ANGLES" :key="angle" type="button" :class="{ on: recordedAngles[angle] && angles[angle] }" :disabled="!recordedAngles[angle]" @click="angles[angle] = !angles[angle]">{{ angle }}</button>
-        </span>
         <button type="button" title="Whole track in view" @click="stage?.home()">Reset view</button>
         <button type="button" title="Whole track from low down, where hills show most" @click="stage?.home(LOW_VIEW_DEGREES)">Low view</button>
         <button type="button" title="Light / dark (T)" @click="prefsStore.darkMode = !prefsStore.darkMode">{{ prefsStore.darkMode ? 'Light' : 'Dark' }}</button>
@@ -80,7 +77,7 @@
 </template>
 
 <script setup>
-import { ref, shallowRef, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { ref, shallowRef, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getRace, getTrackRoute, getTrackLand } from '../services/raceService.js'
 import { prefsStore } from '../stores/prefsStore.js'
@@ -105,14 +102,8 @@ const LOW_VIEW_DEGREES = 18     // the Low view button's camera angle above the 
 const route = useRoute(), router = useRouter()
 const root = ref(null), host = ref(null)
 const lab = shallowRef(null)    // buildLab()'s; shallow: thousands of samples don't need to be reactive
-// which angles the replay recorded: v4 has yaw only, v5 on all three
-const recordedAngles = computed(() => Object.fromEntries(['pitch', 'roll', 'yaw'].map(angle =>
-  [angle, !!lab.value?.racers.some(racer => racer.rows.some(row => row?.[angle] != null))])))
-const hasAngles = computed(() => recordedAngles.value.yaw)
 const message = ref('')
 const playing = ref(true), rate = ref(1), follow = ref(false), relief = ref(2)
-const ANGLES = ['pitch', 'roll', 'yaw']
-const angles = reactive({ pitch: true, roll: true, yaw: true })   // which recorded angles cars are drawn with
 const focusSlot = ref(null)
 const hud = shallowRef(null)     // what the panels show: { t, rows, ticker }
 const clock = { t: 0 }           // the race clock; not reactive, it moves every frame
@@ -173,9 +164,9 @@ async function showLook() {
   if (!lab.value || !stage) return
   refreshHud()
   await nextTick()
-  if (lab.value) stage.show({ lab: lab.value, look: LOOKS[lookIndex.value], relief: relief.value, dark: prefsStore.darkMode, angles: { ...angles } })
+  if (lab.value) stage.show({ lab: lab.value, look: LOOKS[lookIndex.value], relief: relief.value, dark: prefsStore.darkMode })
 }
-watch([lab, lookIndex, relief, () => prefsStore.darkMode, angles], showLook, { flush: 'post' })
+watch([lab, lookIndex, relief, () => prefsStore.darkMode], showLook, { flush: 'post' })
 
 // what the panels cover of the stage, in pixels from each side
 function panelInsets() {
@@ -302,8 +293,6 @@ const focusMarks = computed(() => {
 button, select { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 4px; padding: 4px 9px; cursor: pointer; }
 button:hover, select:hover { border-color: var(--fg); }
 button.on { background: var(--fg); color: var(--bg); border-color: var(--fg); }
-.angles { display: inline-flex; gap: 2px; }
-.angles button { text-transform: capitalize; }
 button:disabled { opacity: 0.4; cursor: default; }
 button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 select { padding-right: 4px; }

@@ -12,8 +12,6 @@ import { roadPoint, roadRows, insideRoad, onSurface, SURFACE_STEP_METERS, ground
 const PAINT_LIFT_METERS = 0.05       // how far paint (finish line, trails, marks) sits over the road's surface
 const CHECKER_METERS = 1.5           // one square of the start/finish line
 const CHECKER_ROWS = 2
-const SLOPE_PROBE_METERS = 2         // how far ahead and to the side the ground is sampled to tilt a car with it
-const AIRBORNE_BLEND_METERS = 1     // a car this far over the ground flies level along its path; nearer, eased toward the ground's tilt
 const TRAIL_SUBSTEPS = 4             // ground points per dense path step, so a trail follows crests and dips
 const LABEL_PIXEL_SCALE = 2          // label canvas pixels per screen pixel, so text stays sharp
 const RESET_GHOST_SECONDS = 3        // the game ghosts a car for this long after putting it back
@@ -71,11 +69,13 @@ function clipRows(rows, isInside) {
 // height (the game's own surface); else one strip, straight across.
 // clipMargin (meters): leave out the stretches whose middle lies this far inside another route's road, so where routes
 // meet or overlap, a strip along one's edge stops on the other's instead of running across it.
-export function roadGeometry(ctx, { from = -1, to = 1, lift = 0, clipMargin = null } = {}) {
+// stackRoutes: uv y of route k (of n) runs k/n..(k + 1)/n instead of 0..1, so one texture holds every route's.
+export function roadGeometry(ctx, { from = -1, to = 1, lift = 0, clipMargin = null, stackRoutes = false } = {}) {
   const { lab, world } = ctx
   const positions = [], uvs = [], indices = []
   const middleFraction = (from + to + 2) / 4
-  for (const route of lab.routes) {
+  for (const [routeIndex, route] of lab.routes.entries()) {
+    const alongUv = station => (stackRoutes ? (routeIndex + station / route.length) / lab.routes.length : station / route.length)
     const firstVertex = positions.length / 3
     const widest = Math.max(...route.frames.map(frame => frame.halfWidth * (to - from)))
     const columns = lab.terrain ? Math.max(1, Math.ceil(widest / SURFACE_STEP_METERS)) : 1
@@ -87,7 +87,7 @@ export function roadGeometry(ctx, { from = -1, to = 1, lift = 0, clipMargin = nu
         const across = column / columns
         const point = world.point(onSurface(lab, lerpPoint(line.left, line.right, (from + (to - from) * across + 1) / 2)))
         positions.push(point.x, point.y + lift, point.z)
-        uvs.push(across, line.station / route.length)
+        uvs.push(across, alongUv(line.station))
       }
       if (row === 0 || line.inside || rows[row - 1].inside) return
       for (let column = 0; column < columns; column++) {
@@ -279,15 +279,11 @@ export function badges(ctx, { sizePx = 20, risePx = 16, riseMeters = 0, names = 
 
 // ---------------------------------------------------------------- cars
 // Sit an object at a car's place, nose (its +z) forward, at least minPx long on screen (a real-size car is a speck from
-// above). Its pitch, roll and yaw are the car's own, as recorded, where ctx.angles turns them on; otherwise guessed:
-// tilted with the slope and bank of the ground under it (in the air, along its path and level), pointed along its
-// movement.
+// above), turned to its recorded pitch, roll and yaw (state.angles: a car without them isn't placed, see carMeshes).
 export function placeCar(ctx, object, state, position, { minPx = 14, lengthMeters = CAR_LENGTH_METERS } = {}) {
-  const guessed = guessedAngles(ctx, state)
-  const recorded = state.angles
-  const use = angle => (recorded && ctx.angles?.[angle] ? recorded[angle] : guessed[angle])
+  const { pitch, roll, yaw } = state.angles
   const scale = Math.max(1, minPx * ctx.metersPerPixel(position) / lengthMeters)
-  object.quaternion.copy(orientationInWorld(ctx.world, state, use('pitch'), use('roll'), use('yaw')))
+  object.quaternion.copy(orientationInWorld(ctx.world, state, pitch, roll, yaw))
   object.scale.setScalar(scale)
   // the car turns about the game's own point for it, its ride height over the wheels' bottom, so a car on its roof
   // lies on its roof instead of swinging the body down from where its wheels were
@@ -315,25 +311,6 @@ function buriedDepth(ctx, object, scale) {
 }
 
 const RADIANS_PER_DEGREE = Math.PI / 180
-
-// a car's pitch, roll and yaw in degrees (as raceReplay.js has them) from what's known without the recorded ones
-function guessedAngles(ctx, state) {
-  const { lab } = ctx
-  const carHeight = state.y + lab.rideHeight   // groundAt takes the car's own height, to pick the level
-  const groundYToward = (x, z) => groundAt(lab, { x: state.x + x * SLOPE_PROBE_METERS, y: carHeight, z: state.z + z * SLOPE_PROBE_METERS }).y
-  const riseAhead = groundYToward(state.facing.x, state.facing.z) - state.y
-  const dropToRight = state.y - groundYToward(state.facing.z, -state.facing.x)
-  const groundPitch = Math.atan2(riseAhead, SLOPE_PROBE_METERS) / RADIANS_PER_DEGREE
-  const groundRoll = Math.atan2(dropToRight, SLOPE_PROBE_METERS) / RADIANS_PER_DEGREE
-  // in the air: along its own path, level side to side, easing in as it leaves the ground
-  const airborne = ctx.flies ? Math.min(1, Math.max(0, (state.bottomY - state.y) / AIRBORNE_BLEND_METERS)) : 0
-  const pathPitch = Math.atan(state.climb) / RADIANS_PER_DEGREE
-  return {
-    pitch: groundPitch + (pathPitch - groundPitch) * airborne,
-    roll: groundRoll * (1 - airborne),
-    yaw: Math.atan2(state.facing.x, state.facing.z) / RADIANS_PER_DEGREE,
-  }
-}
 
 // The rotation that turns a car's model (nose +z, roof +y) to the given angles at the car's place. The car's forward
 // and rightward directions are built in the game's space, then carried into the world's, so the relief that stretches
@@ -593,7 +570,6 @@ export function carMeshes(ctx, geometry, material, tone, { minPx = 16, lengthMet
   const geometryOf = typeof geometry === 'function' ? geometry : () => geometry
   const cars = ctx.lab.racers.map(racer => {
     const car = new THREE.Mesh(geometryOf(racer), material())
-    car.material.transparent = true
     car.material.vertexColors = car.geometry.hasAttribute('color')   // a car's parts shaded, the racer's tone over them
     car.castShadow = castShadow
     car.renderOrder = order
@@ -602,11 +578,17 @@ export function carMeshes(ctx, geometry, material, tone, { minPx = 16, lengthMet
   })
   const update = frame => cars.forEach((car, i) => {
     const state = frame.states[i]
-    car.visible = !!state
-    if (!state) return
+    car.visible = !!state?.angles   // no recorded angles (an older replay, or a sample without them): no car
+    if (!car.visible) return
     placeCar(ctx, car, state, frame.positions[i], { minPx, lengthMeters })
     car.material.color.copy(tone(ctx.lab.racers[i], frame.focus))
-    car.material.opacity = isGhosted(state) ? 0.4 : 1
+    // see-through only while ghosted, so the rest are drawn as opaque (no sorting, depth written)
+    const ghosted = isGhosted(state)
+    if (car.material.transparent !== ghosted) {
+      car.material.transparent = ghosted
+      car.material.needsUpdate = true
+    }
+    car.material.opacity = ghosted ? 0.4 : 1
   })
   update.meshes = cars   // for a look that hangs something on the cars
   return update

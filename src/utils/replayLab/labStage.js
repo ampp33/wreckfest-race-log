@@ -1,23 +1,21 @@
 // Replay lab stage: the three.js renderer, orbit camera and frame loop every concept ("look") draws in.
 //
-// createStage(host, getFrame, getInsets) -> { show({ lab, look, relief, dark, angles }), home(), dispose() }
+// createStage(host, getFrame, getInsets) -> { show({ lab, look, relief, dark }), home(), dispose() }
 //   host        the element the canvas fills; its CSS custom properties (--bg, --fg, ...) are the palette
 //   getFrame    (secondsSinceLastFrame) -> { t, focus: racer | null, follow: boolean }, called once per frame; the
 //               page owns the race clock
 //   getInsets   () -> { top, right, bottom, left }: pixels of the host the page's panels cover, so the track is
 //               centered in what's left
-//   show        builds a look's scene for a race; angles: { pitch, roll, yaw } booleans, which of a car's recorded
-//               angles to draw it with (the rest are guessed from the ground and its movement). The camera stays
-//               where it is unless the race changed, so two looks can be compared from the same spot.
+//   show        builds a look's scene for a race. The camera stays where it is unless the race changed, so two looks
+//               can be compared from the same spot.
 // A look is { build(ctx) -> update(frame), flies? }. ctx: { scene, camera, renderer, lab, world (point(), height(), ground(): see
-// makeWorld), palette, metersPerPixel, labelCache, flies, angles }; a look that flies draws cars at their own height, so
+// makeWorld), palette, metersPerPixel, labelCache, flies }; a look that flies draws cars at their own height, so
 // they leave the ground over a jump (else they sit on it); frame: { t, seconds (since last frame), focus, states[i],
 // positions[i] (world, or null) } per racer.
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { carState } from './labData.js'
 
-const ALL_ANGLES = { pitch: true, roll: true, yaw: true }
 const FIELD_OF_VIEW_DEGREES = 35
 const NEAR_METERS = 2, FAR_METERS = 30000
 const MAX_PIXEL_RATIO = 2            // sharper than this costs frames and shows nothing more
@@ -128,7 +126,7 @@ export function createStage(host, getFrame, getInsets = () => NO_INSETS) {
     scene = update = null
   }
 
-  function show({ lab: nextLab, look, relief, dark, angles = ALL_ANGLES }) {
+  function show({ lab: nextLab, look, relief, dark }) {
     clear()
     const raceChanged = nextLab !== lab
     lab = nextLab
@@ -138,7 +136,7 @@ export function createStage(host, getFrame, getInsets = () => NO_INSETS) {
     scene.background = palette.color('bg')
     renderer.shadowMap.enabled = false   // a look that casts shadows turns them on
     if (raceChanged) home()
-    context = { scene, camera, renderer, lab, world, palette, metersPerPixel, labelCache: new Map(), flies: !!look.flies, angles }
+    context = { scene, camera, renderer, lab, world, palette, metersPerPixel, labelCache: new Map(), flies: !!look.flies }
     update = look.build(context)
   }
 

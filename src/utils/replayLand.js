@@ -16,7 +16,6 @@ import { makeWorld, readPalette } from './replayLab/labStage.js'
 import { carTones, finishLine } from './replayLab/labKit.js'
 import { buildLand, landCars } from './replayLab/looks/land.js'
 
-const ALL_ANGLES = { pitch: true, roll: true, yaw: true }   // cars drawn with every recorded angle the replay has
 const MAX_PIXEL_RATIO = 2
 // the camera's clip planes, scene meters: deck's own sit close around its lines and cut the land off past them
 const NEAR_METERS = 1, FAR_METERS = 30000
@@ -51,14 +50,16 @@ export function createReplayLand(canvas) {
   }
 
   function show({ race, elevation, dark }) {
-    const style = getComputedStyle(canvas)
-    const theme = style.getPropertyValue('--bg') + style.getPropertyValue('--fg')   // the page's tokens flip with the theme
+    // called every frame: the page's tokens are read only on a rebuild. They flip with the site's theme, a class on
+    // <html> (prefsStore), which may land after `dark` does: keyed on the class, cheap to read (no style recalc)
+    const theme = document.documentElement.className
     if (shown && shown.race === race && shown.elevation === elevation && shown.theme === theme) return
     clear()
+    const style = getComputedStyle(canvas)
     if (labOf.race !== race) labOf = { race, lab: buildLab(race, 0) }   // the lap count only matters to the lab's events
     const lab = labOf.lab, scene = new THREE.Scene()
     const palette = readPalette(canvas, dark)
-    const ctx = { scene, camera, renderer, lab, world: makeWorld(lab, elevation), palette, metersPerPixel, labelCache: new Map(), flies: true, angles: ALL_ANGLES }
+    const ctx = { scene, camera, renderer, lab, world: makeWorld(lab, elevation), palette, metersPerPixel, labelCache: new Map(), flies: true }
     const roadColor = buildLand(ctx)
     finishLine(ctx)   // the checkered mat on the road's own surface, under the cars
     // the focus and compare racers' cars in their line colors, everyone else's as the land look has them

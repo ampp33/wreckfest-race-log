@@ -4,6 +4,7 @@
 import * as THREE from 'three'
 import { roadGeometry, finishLine, badges, boxCarGeometry, carMeshes, carTones, slabRoad, eventRings, resetArcs, together, CAR_LENGTH_METERS, CAR_WIDTH_METERS } from '../labKit.js'
 import { groundAt } from '../labData.js'
+import { at } from '../../raceReplay.js'
 
 const BEAM_METERS = 45               // how far ahead a real-size car's beam reaches
 const BEAM_HALF_ANGLE = 0.26         // radians either side of straight ahead (about 15 degrees)
@@ -13,6 +14,14 @@ const BEAM_OPACITY = 0.6
 const BRAKING_KMH_PER_SECOND = 10    // slowing faster than this lights the brake lights
 const HARD_BRAKING_KMH_PER_SECOND = 45   // and at this, they are at their biggest
 const BRAKE_LIGHT_METERS = 0.9
+const BRAKE_WINDOW_SECONDS = 0.5     // a car's braking: its speed lost over this long either side of the moment
+const RADIANS_PER_DEGREE = Math.PI / 180
+
+// how fast a racer is slowing at t, km/h a second (< 0 while speeding up)
+function brakingAt(lab, racer, t) {
+  const speedAt = time => at(lab.race, racer, time)?.speed_kmh ?? 0
+  return (speedAt(Math.max(0, t - BRAKE_WINDOW_SECONDS)) - speedAt(Math.min(lab.end, t + BRAKE_WINDOW_SECONDS))) / (2 * BRAKE_WINDOW_SECONDS)
+}
 const KERB_WIDTH = 0.06
 const MOON_INTENSITY = 1.6, SKY_INTENSITY = 0.5
 const CAR_MIN_PIXELS = 16
@@ -79,10 +88,11 @@ export default {
     function aimBeams(frame) {
       beams.forEach((beam, i) => {
         const state = frame.states[i]
-        beam.visible = !!state
-        if (!state) return
+        beam.visible = !!state?.angles
+        if (!beam.visible) return
         const positions = beam.geometry.getAttribute('position')
-        const carHeight = state.y + lab.rideHeight, heading = Math.atan2(state.facing.z, state.facing.x)
+        // the recorded yaw is from +z toward +x; the beam's angles from +x toward +z
+        const carHeight = state.y + lab.rideHeight, heading = Math.PI / 2 - state.angles.yaw * RADIANS_PER_DEGREE
         // the cars are placed first. A car drawn bigger (zoomed out) throws a longer beam, but by the square root of
         // its size, or a far-off pack's beams would cover the track
         const carScale = cars.meshes[i].scale.x
@@ -121,7 +131,7 @@ export default {
     function lightBrakes(frame) {
       brakeLights.forEach((pair, i) => {
         const state = frame.states[i]
-        const braking = state ? state.brakingKmhPerSecond : 0
+        const braking = state?.angles ? brakingAt(lab, state.racer, frame.t) : 0
         pair.visible = braking >= BRAKING_KMH_PER_SECOND
         if (!pair.visible) return
         // the pair rides with its car: same place, tilt and scale (the cars are placed first)

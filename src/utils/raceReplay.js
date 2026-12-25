@@ -60,6 +60,7 @@ export function buildRace(data) {
     road: data.road ?? null,   // roadFromRoute()'s, when the track's route is known
     terrain: data.terrain ?? null,   // terrainFromStored()'s, when the track's land is known
     palette: data.palette ?? null,   // the track's land colors (tracks.palette), when it has its own
+    version: data.version ?? 0,      // the stored replay's format (fromStored's); 0 for a dropped collector file
   }
   for (const racer of racers) {
     // each step (sample i to i + 1): the reset in it, if the car was put back on the road then; else driven, if
@@ -383,12 +384,15 @@ const lerpDegrees = (from, to, f) => {
   const turn = ((to - from) % DEGREES_AROUND + DEGREES_AROUND * 1.5) % DEGREES_AROUND - DEGREES_AROUND / 2
   return from + turn * f
 }
-export function at(race, racer, tt) {
-  const { T } = race
-  // the first sample after tt (T.length if none): a binary search, as this runs many times a frame
+// the first sample after time tt (T.length if none): a binary search, as this runs many times a frame
+export function sampleAfter(T, tt) {
   let lo = 0, hi = T.length
   while (lo < hi) { const mid = (lo + hi) >> 1; if (T[mid] > tt) hi = mid; else lo = mid + 1 }
-  const i = lo
+  return lo
+}
+export function at(race, racer, tt) {
+  const { T } = race
+  const i = sampleAfter(T, tt)
   const i0 = Math.max(0, i - 1), i1 = Math.min(T.length - 1, i)
   const a = racer.rows[i0], b = racer.rows[i1]
   if (!a) return b
@@ -490,7 +494,8 @@ export function unpackReplay(file) {
 }
 
 export function fromStored(file, raceRow) {
-  if (file?.version === 6) file = unpackReplay(file)
+  const storedVersion = file?.version
+  if (storedVersion === 6) file = unpackReplay(file)
   const version = file?.version
   if (![1, 2, 3, 4, 5].includes(version) || !Array.isArray(file.t_ms) || !Array.isArray(file.racers)) {
     throw new Error(`replay format ${version} isn't one this page can read; try reloading for a newer version of the site`)
@@ -511,15 +516,15 @@ export function fromStored(file, raceRow) {
         x: racer.x[k] / 10, y: racer.y[k] / 10, z: racer.z[k] / 10, speed_kmh: racer.kmh[k], gear: racer.gear[k], slip: racer.slip[k]?.map(v => v / 100),
         drift: racer.drift?.[k] ?? null,
         health: racer.hp?.[k] ?? null, damage: racer.dmg?.[k]?.map(v => v / 100) ?? null,
-        // yaw: the plugin's hdg (0..359); its own yaw field only in early test replays
-        pitch: racer.pitch?.[k] ?? null, roll: racer.roll?.[k] ?? null, yaw: racer.hdg?.[k] ?? racer.yaw?.[k] ?? null,
+        // yaw: the plugin's hdg (0..359)
+        pitch: racer.pitch?.[k] ?? null, roll: racer.roll?.[k] ?? null, yaw: racer.hdg?.[k] ?? null,
         vy: racer.vy?.[k] != null ? racer.vy[k] / 10 : null,
       }]
     }),
   }))
   const resets = file.racers.flatMap((racer, slot) =>
     (racer.resets ?? []).map(reset => ({ slot, t: reset.t_ms / 1000, from: metersOf(reset.from), to: metersOf(reset.to) })))
-  return { track: [raceRow.variation?.track?.name, raceRow.variation?.name], samples: frames, resets, laps: file.racers.map(racer => racer.laps_ms) }
+  return { version: storedVersion, track: [raceRow.variation?.track?.name, raceRow.variation?.name], samples: frames, resets, laps: file.racers.map(racer => racer.laps_ms) }
 }
 
 // A variation's track route (track_variations.route; its shape in tools/extract-track-routes.py) -> the road for the

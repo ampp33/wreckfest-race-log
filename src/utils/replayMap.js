@@ -543,6 +543,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
   }
 
   function layers(v) {
+    if (carsScene(v)) return []   // the cars scene has no lines or dots: nothing below is needed
     const racers = v.race.racers
     if (v.race !== roadFor || v.elevation !== roadElevation) {
       roadFor = v.race; roadElevation = v.elevation
@@ -648,8 +649,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     })
     const marksOf = ri => resetMarks.filter(m => m.ri === ri)
     const lapRunsOf = ri => lapRuns.filter(run => run.ri === ri)
-    // on the land, the land draws the road (and there's no plane to ring); the cars scene has no lines either
-    if (carsScene(v)) return []
+    // on the land, the land draws the road (and there's no plane to ring)
     if (landShown) return racerLines()
     return [
       // the ring: the page's ink a little stronger than its --line rules (.3 vs .18)
@@ -884,7 +884,10 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
       setView(viewState)   // follow / chase: the car moved
     }
     deck.setProps({ layers: layers(v) })
-    drawOverlay()   // (deck.gl only re-renders when its layers or view change; the cars move every frame)
+    // One render per change, deck's now: its onAfterRender draws the land and the overlay through the same camera (the
+    // cars move every frame). Drawing them here as well drew the land twice whenever deck also redrew on its own.
+    if (deck.isInitialized) deck.redraw('replay frame')
+    else drawOverlay()
   }
 
   return {

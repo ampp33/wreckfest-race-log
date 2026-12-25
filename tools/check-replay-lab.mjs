@@ -59,9 +59,9 @@ for (const name of fs.readdirSync(folder).filter(file => file.startsWith('row-')
       const state = carState(lab, racer, t)
       if (!state) continue
       statesChecked++
-      assert(Math.abs(Math.hypot(state.facing.x, state.facing.z) - 1) < 1e-6, 'facing is a unit vector')
-      if (state.onRoad) {
-        const spot = lab.locate(state.x, state.z, state.y)
+      assert(state.angles == null || Object.values(state.angles).every(Number.isFinite), 'recorded angles are numbers')
+      const spot = lab.locate(state.x, state.z, state.y)
+      if (spot && Math.abs(spot.across) <= spot.halfWidth) {   // on the road
         const surface = surfaceY(lab, spot, state.x, state.z)
         assert(Math.abs(state.y - surface) <= MAX_CAR_OVER_ROAD_METERS, `${title}: ${racer.name} floats ${state.y - surface} m at ${t}`)
       }
