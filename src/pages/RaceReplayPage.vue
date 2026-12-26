@@ -373,7 +373,8 @@ import PartsBadge from '../components/PartsBadge.vue'
 import { classLetterColor } from '../utils/piInfo.js'
 import { formatAssists } from '../utils/assistsFormat.js'
 import { useRoute, useRouter } from 'vue-router'
-import { buildRace, fromStored, roadFromRoute, terrainFromStored, at, lapCrossings, lapStart, maxSlip, driftOf, fmtDrift, driftArrow, fmtT, fmtT2, fmtMs, gearTxt, carTxt, clamp } from '../utils/raceReplay.js'
+import { loadCarModels } from '../utils/replay/carShapes.js'
+import { roadFromRoute, terrainFromStored, at, lapCrossings, lapStart, maxSlip, driftOf, fmtDrift, driftArrow, fmtT, fmtT2, fmtMs, gearTxt, carTxt, clamp } from '../utils/raceReplay.js'
 import { getReplayRace } from '../services/raceService.js'
 import { createReplayMap } from '../utils/replayMap.js'
 import { prefsStore } from '../stores/prefsStore.js'
@@ -721,8 +722,32 @@ function damageTip(racer) {
 }
 
 // ---------------------------------------------------------------- loading
-function load(data, label, focusSlot = 0, rosterRows = []) {
-  race.value = buildRace(data)
+// A race read and built off the main thread (utils/raceWorker.js): message is what the worker takes.
+function buildInWorker(message) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('../utils/raceWorker.js', import.meta.url), { type: 'module' })
+    worker.onmessage = ({ data }) => {
+      worker.terminate()
+      if (data.error) reject(new Error(data.error))
+      else resolve(data.race)
+    }
+    worker.onerror = event => {
+      worker.terminate()
+      reject(new Error(event.message || 'the replay reader failed'))
+    }
+    worker.postMessage(message)
+  })
+}
+// Only the latest open counts: each takes a number when it starts (++openCount), and a slower earlier one (another
+// race picked meanwhile) is dropped when it lands.
+let openCount = 0
+// Shows a built race: with the track's road, land and palette added, and, when it can show cars (replay format 5+),
+// their models fetched first (a car without one, or if fetching fails, is drawn as a box).
+async function load(opening, built, { road = null, terrain = null, palette = null }, label, focusSlot = 0, rosterRows = []) {
+  Object.assign(built, { road, terrain, palette })
+  if (built.version >= 5) await loadCarModels(built.racers.map(racer => racer.car)).catch(err => console.error(err))
+  if (opening !== openCount) return
+  race.value = built
   roster.value = rosterRows
   expanded.clear()
   t.value = 0
@@ -744,10 +769,11 @@ function load(data, label, focusSlot = 0, rosterRows = []) {
 
 async function openFile(file) {
   if (!file) return
+  const opening = ++openCount
   try {
-    load(JSON.parse(await file.text()), file.name)
+    await load(opening, await buildInWorker({ text: await file.text() }), {}, file.name)
   } catch (err) {
-    loadError.value = `Couldn't open ${file.name}: ${err.message}`
+    if (opening === openCount) loadError.value = `Couldn't open ${file.name}: ${err.message}`
   }
 }
 
@@ -762,19 +788,22 @@ function goBack() {
 // which the browser un-gzips (it's served with Content-Encoding: gzip). Stored racers are in finishing order, so the
 // driver who logged the race is slot place - 1. A track without a road or land (a custom one) has no track drawn.
 async function openStored(id) {
+  const opening = ++openCount
   loadError.value = ''
   loadMsg.value = 'Loading replay…'
   try {
     const row = await getReplayRace(id)
     if (!row) throw new Error('race not found, or its driver is private')
     if (row.replay?.status !== 'stored') throw new Error('this race has no replay yet')
-    const res = await fetch(row.replay.storage_url)
-    if (!res.ok) throw new Error(`replay download failed (${res.status})`)
     const { route: trackRoute, terrain, track } = row.variation ?? {}
-    load({ ...fromStored(await res.json(), row), road: roadFromRoute(trackRoute), terrain: terrainFromStored(terrain), palette: track?.palette ?? null },
+    // the worker gets only what fromStored reads off the row (not the track's route and land: those are read here)
+    const rowFields = { results_roster: row.results_roster, variation: { name: row.variation?.name, track: { name: track?.name } } }
+    const built = await buildInWorker({ url: row.replay.storage_url, row: rowFields })
+    await load(opening, built, { road: roadFromRoute(trackRoute), terrain: terrainFromStored(terrain), palette: track?.palette ?? null },
       `${row.driver?.display_name ?? ''} · ${new Date(row.datetime).toLocaleString()}`, Number(row.place) - 1,
       row.results_roster || [])
   } catch (err) {
+    if (opening !== openCount) return
     loadMsg.value = ''
     loadError.value = `Couldn't open this replay: ${err.message}`
   }
@@ -1164,7 +1193,7 @@ onBeforeUnmount(() => {
   --on-s1: #FFFFFF; --on-s2: #FFFFFF; --on-other: #FFFFFF;   /* position numbers on the map's car dots */
   --other: #7A7A76;                  /* everyone else's dots and thin lines */
   --ramp-lo: #F4CBC8; --ramp-hi: #8C0606;   /* focus line: pale red (grip) to deep red (sliding / fast) */
-  --ramp2-lo: #A6A6A2; --ramp2-hi: #0B0A07; /* compare line: mid gray to ink */
+  --ramp2-lo: #DCCBF5; --ramp2-hi: #4B1D8F; /* compare line: pale lavender (grip) to deep purple (sliding / fast) */
   --road: #3A3833;                   /* the track's road: an ink slab, under the red focus line and the grays */
   --display: "Hey November", "Switzer", "Helvetica Neue", Helvetica, Arial, sans-serif;
   --body: "Switzer", "Helvetica Neue", Helvetica, Arial, sans-serif;
@@ -1181,7 +1210,7 @@ onBeforeUnmount(() => {
   --on-s1: #FFFFFF; --on-s2: #0A0A0A; --on-other: #FFFFFF;
   --other: #7A7872;                  /* everyone else's dots and thin lines: bright enough to follow on black */
   --ramp-lo: #4A1311; --ramp-hi: #FF5B50;   /* focus line: dim red (grip) to bright red (sliding / fast) */
-  --ramp2-lo: #A6A49D; --ramp2-hi: #FFFFFF; /* compare line: light gray to white; its low end must stay well above the other racers' gray (--other) */
+  --ramp2-lo: #3D2266; --ramp2-hi: #C9A2FF; /* compare line: dim purple (grip) to bright lavender (sliding / fast) */
   --road: #C9C6BC;                   /* the road: a light slab on black, the racers' lines dark-on-light over it */
 }
 .replay *, .replay *::before, .replay *::after { box-sizing: border-box; }

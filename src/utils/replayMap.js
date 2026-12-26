@@ -1,9 +1,9 @@
-// The race replay's 3D track map, drawn by deck.gl (WebGL): the paths go to the GPU once (again only when what's shown
-// changes), so moving the camera just changes the view. What's small and changes every frame -- the cars and their
-// labels, the start/finish strip and its badges, the hover and chart rings -- is drawn on a 2D canvas laid over it,
-// placed with deck.gl's own camera after each frame it renders. Under it all, when the race has its track's road and
-// land, the land around it (replayLand.js, three.js, through the same camera): the land, the road and, in the cars
-// scene, the cars themselves in place of the dots and lines. A track without them (a custom one) gets no track drawn.
+// The race replay's 3D track map, drawn by three.js (WebGL) on one canvas: when the race has its track's road and land,
+// the land around it (replayLand.js: the land, the road and, in the cars scene, the cars themselves in place of the
+// dots and lines), then the racers' lines on top. The lines go to the GPU once (again only when what's shown changes),
+// so moving the camera just changes the view. What's small and changes every frame -- the cars' dots and their labels,
+// the reset markers, the start/finish strip and its badges, the hover and chart rings -- is drawn on a 2D canvas laid
+// over it, placed through the same camera. A track without road and land (a custom one) gets no track drawn.
 //
 // createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onLineJump }) -> { draw, zoomBy, setMode, reset, dispose }:
 //   view()  -> what to draw, read fresh on every draw: { race, t, focus, compare, spotlight (a slot to magnify), traceMode, inactivePaths, allLaps, highlightAll, scaleMax,
@@ -11,7 +11,7 @@
 //              slipApprox (racer -> whether its slip is only an estimate), area: { cx, cy, w, h },
 //              scene: 'cars' (3D cars on the land, no lines or dots) or 'path' (the lines and dots on it), dark,
 //              playing (the replay is playing: the lines and reset markers can't be hovered, tapped or double-clicked
-//              then, which spares a picking pass on every mouse move; the dots still hover) }.
+//              then; the dots still hover) }.
 //              Because draw() reads it, wrapping draw() in a Vue watchEffect redraws whenever any of it changes.
 //   onHover(hit, x, y) -> called with { ri, tt } (racer index, exact time) under the mouse, or null: a moment on a
 //              line, or in the cars scene a car (at the replay's time).
@@ -19,11 +19,13 @@
 //   onDoubleTap(zone) -> a touch double-tap: on the map's 'left' or 'right' sixth (the skip zones), or else 'middle'.
 //   onLineJump(hit) -> a mouse double-click on a line: its moment, { ri, tt }. (Desktop only for now: on touch, a
 //              double-tap plays / pauses or skips.)
-// Camera: deck.gl's orbit controller (drag rotates, shift- or right-drag pans, wheel / pinch zooms, two fingers pan);
+// Camera: an orbit about a target (drag rotates, shift- or right-drag pans, wheel / pinch zooms, two fingers pan);
 // Up / Down tilt and + / - zoom when the map has focus (Left / Right are the page's 5 s skip).
 // Colors come from the canvas's CSS custom properties (--s1, --ramp-lo, ...), so the page's tokens rule.
-import { Deck, OrbitView, OrbitViewport } from '@deck.gl/core'
-import { PathLayer, ScatterplotLayer, TextLayer } from '@deck.gl/layers'
+import * as THREE from 'three'
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js'
+import { LineSegments2 } from 'three/addons/lines/LineSegments2.js'
+import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js'
 import { SUB, at, poseAt, lapAt, hasPos, maxSlip, fmtDrift, traceValue, gearTxt, carTxt, clamp, median, lapCrossings } from './raceReplay.js'
 import { createReplayLand } from './replayLand.js'
 import flagSvg from '../assets/icons/flag.svg?raw'
@@ -86,58 +88,41 @@ function estimatedFinishLine(race) {
   return { c, dx, dz, half: half * ESTIMATE_REACH }
 }
 
-const DEG = 180 / Math.PI
-// a CSS color token ("#rrggbb", or "rgb(a)(...)") as deck.gl's [r, g, b, a]
+const DEG = 180 / Math.PI, RADIANS = Math.PI / 180
+// a CSS color token ("#rrggbb", or "rgb(a)(...)") as [r, g, b, a], 0..255
 function rgba(css) {
   if (css.startsWith('#')) return [1, 3, 5].map(i => parseInt(css.slice(i, i + 2), 16)).concat(255)
   const [r, g, b, a = 1] = css.match(/[\d.]+/g).map(Number)
   return [r, g, b, Math.round(a * 255)]
 }
-const mixRgba = (a, b, f) => a.map((c, i) => Math.round(c + (b[i] - c) * f))
 
-// deck.gl's orbit viewport pans (and zooms toward the pointer) about the canvas's middle, but our view's center is
-// shifted by its padding (it centers the track between the page's bars): every pan started with a jump, and every
-// wheel step drifted the view, which a stream of small steps (a Mac wheel) ran off the map. The same math
-// (OrbitViewport.panByPosition), about the real center.
-// Where a perspective matrix (a column-major 4×4 array) keeps its depth mapping: row 3, columns 3 and 4.
-const DEPTH_SCALE = 10    // (far + near) / (near - far)
-const DEPTH_OFFSET = 14   // 2·far·near / (near - far)
-
-export class PaddedOrbitViewport extends OrbitViewport {
-  // Move the camera so `grabbedPoint` (a world position) ends up under `pointer` (screen pixels).
-  panByPosition(grabbedPoint, pointer) {
-    const [grabbedX, grabbedY, grabbedDepth] = this.project(grabbedPoint)
-    const [centerX, centerY, centerDepth] = this.projectedCenter   // the view's real center, padding included
-    // Moving the camera shifts nearer things more pixels than farther ones, so a shift measured at the grabbed
-    // point's distance is scaled to the center's.
-    const scale = this.distanceFromCamera(grabbedDepth) / this.distanceFromCamera(centerDepth)
-    const newCenter = [
-      centerX + (grabbedX - pointer[0]) * scale,
-      centerY + (grabbedY - pointer[1]) * scale,
-      centerDepth,
-    ]
-    return { target: this.unproject(newCenter) }
-  }
-
-  // A projected depth (-1 at the near clip plane, 1 at the far one, not linear in between) as a distance from the
-  // camera. The planes' distances come back out of the perspective matrix (as deck.gl's own getProjectionParameters
-  // does): it stores (far + near) / (near - far) and 2·far·near / (near - far), which solve for near and far.
-  distanceFromCamera(projectedDepth) {
-    const m = this.projectionMatrix
-    const depthScale = m[DEPTH_SCALE], depthOffset = m[DEPTH_OFFSET]
-    const near = depthOffset / (depthScale - 1), far = depthOffset / (depthScale + 1)
-    return (near * far) / (far - projectedDepth * (far - near))
-  }
-}
-class PaddedOrbitView extends OrbitView {
-  getViewportType() { return PaddedOrbitViewport }
-}
+// The camera: an orbit about `target` (map space), FOV degrees high, `rotationX` degrees above the horizon and turned
+// `rotationOrbit` degrees about the vertical, at the distance where a meter at the target is 2^zoom pixels.
+const FOV = 35
+const NEAR_METERS = 1, FAR_METERS = 30000
+// where a perspective matrix (a column-major 4×4 array) keeps how far off the canvas's middle the view's center sits
+const CENTER_SHIFT_Y = 9
 
 // onError(err): the map can't run, e.g. the browser couldn't create a WebGL context (hardware acceleration off, GPU
 // blocklisted, or Chrome's GPU process wedged); the map stops drawing after it.
 export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onLineJump, onError }) {
-  let failed = false
-  // the 2D layer over the map, for the cars, labels, start/finish strip, badges and rings
+  let failed = false, renderer = null, land = null
+  try {
+    renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, stencil: true })   // stencil: for carOutline
+    renderer.setClearColor(0x000000, 0)   // see-through past the land's edge: the page's background shows
+    land = createReplayLand(renderer, canvas)
+  } catch (err) {
+    console.error(err)
+    failed = true
+    onError?.(err)
+  }
+  // on touch screens, at most 1.5 device pixels per CSS pixel: a 3x phone screen would draw 4x the pixels for little
+  // visible gain, and its GPU can't keep up; mouse-driven screens draw at up to 2
+  const MAX_PIXEL_RATIO = matchMedia('(hover: none) and (pointer: coarse)').matches ? 1.5 : 2
+  const camera = new THREE.PerspectiveCamera(FOV, 1, NEAR_METERS, FAR_METERS)
+  const linesScene = new THREE.Scene()
+
+  // the 2D layer over the map, for the dots, labels, reset markers, start/finish strip, badges and rings
   const over = document.createElement('canvas')
   over.setAttribute('aria-hidden', 'true')
   over.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none'
@@ -154,41 +139,37 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     if (value === undefined) tokens.set(name, value = getComputedStyle(canvas).getPropertyValue(name).trim())
     return value
   }
-  // the land under the map, on its own canvas behind deck's; without it (no WebGL for a second context) the map is
-  // drawn without a track, as for a custom one
-  const under = document.createElement('canvas')
-  under.setAttribute('aria-hidden', 'true')
-  under.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none'
-  canvas.before(under)
-  let land = null
-  try { land = createReplayLand(under) } catch (err) { console.error(err); under.remove() }
   let landShown = false   // the land is drawn this race (it has its road and land)
   const carsScene = v => landShown && v.scene === 'cars'
 
   let race = null, elevation = 1, finish = null, finishBadges = []   // badges: [[x, y]] on screen, for hover
-  let dots = []   // [{ ri, x, y, rad }] the cars' dots on screen as last drawn, topmost last, for hover
+  let dots = []    // [{ ri, x, y, rad }] the cars' dots on screen as last drawn, topmost last, for hover
+  let marks = []   // [{ mark, x, y, rad }] the reset markers on screen as last drawn, topmost last, for hover
   let hoveredSlot = null   // the car whose dot is under the mouse: it grows like the roster's spotlit one
   let hoveredMark = null   // the reset marker under the mouse (markKey), grown the same way
   const markKey = m => `${m.ri}:${m.tt}:${m.landing}`
   let mode = 'free', viewState = null, baseZoom = 0, lastV = null
-  let grayInputs = null, grayRuns = [], lapInputs = null, lapRuns = [], borderRuns = [], resetMarks = []   // see layers
+  let grayInputs = null, grayRuns = [], ringRuns = [], lapInputs = null, resetMarks = []   // see updateLines
   const sameInputs = (now, before) => before != null && now.every((input, k) => input === before[k])
-  let markViewport = null, markViewCount = 0   // the viewport the reset markers were last sized for (see markers)
 
   // world position: elevation exaggerated, z flipped (the game is left-handed: unflipped, the track renders mirrored)
   const pos = (x, y, z) => [x, y * elevation, -z]
-  // world -> overlay pixels, or null when behind the camera
-  function toScreen(x, y, z) {
-    const vp = deck.getViewports()[0]
-    if (!vp) return null
-    const w = pos(x, y, z), m = vp.viewMatrix
-    if (m[2] * w[0] + m[6] * w[1] + m[10] * w[2] + m[14] >= 0) return null
-    const p = vp.project(w)
-    return [p[0], p[1]]
+  // map space -> overlay pixels, or null when behind the camera
+  const scratch = new THREE.Vector3()
+  function project([x, y, z]) {
+    scratch.set(x, y, z).applyMatrix4(camera.matrixWorldInverse)
+    if (scratch.z >= 0) return null
+    scratch.applyMatrix4(camera.projectionMatrix)
+    return [(scratch.x + 1) / 2 * canvas.clientWidth, (1 - scratch.y) / 2 * canvas.clientHeight]
   }
+  const toScreen = (x, y, z) => project(pos(x, y, z))
 
   // ---------------------------------------------------------------- camera
-  const MAX_ZOOM = Math.log2(40)                       // the closest any camera goes: 40x the whole track's view
+  // zoom limits, from the whole track's view (baseZoom): out to 0.3x it, in to 40x
+  const MIN_ZOOM = Math.log2(0.3), MAX_ZOOM = Math.log2(40)
+  const clampZoom = zoom => clamp(zoom, baseZoom + MIN_ZOOM, baseZoom + MAX_ZOOM)
+  const MIN_TILT = 3, MAX_TILT = 89                    // degrees above the horizon: never flat, never straight down
+  const clampTilt = tilt => clamp(tilt, MIN_TILT, MAX_TILT)
   const CHASE_TILT = 17, CHASE_ZOOM = Math.log2(32)   // degrees above the road; nearly as close as it goes
   function homeView(v) {
     const b = v.race.bounds
@@ -196,7 +177,6 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     return {
       target: pos(b.cx, b.cy, b.cz), rotationOrbit: 0, rotationX: mode === 'chase' ? CHASE_TILT : 57,
       zoom: baseZoom + (mode === 'chase' ? CHASE_ZOOM : 0),
-      minZoom: baseZoom + Math.log2(0.3), maxZoom: baseZoom + MAX_ZOOM, minRotationX: 3, maxRotationX: 89,
     }
   }
   // follow / chase: center on the focus car; chase also turns to its direction of travel (over a 2 s window)
@@ -213,79 +193,149 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
   }
   // the view centers on the open area between the page's bars (side panels float, so they don't shift it); chase
   // sits the car lower, with the road ahead above it
-  let paddingKey = ''
+  let padding = { top: 0, bottom: 0 }
   function setPadding(area) {
-    const top = area.cy - area.h / 2 + (mode === 'chase' ? area.h * 0.36 : 0)
-    const bottom = Math.max(0, canvas.clientHeight - (area.cy + area.h / 2))
-    const key = `${top}|${bottom}`
-    if (key === paddingKey) return
-    paddingKey = key
-    deck.setProps({ views: new PaddedOrbitView({ orbitAxis: 'Y', fovy: 35, padding: { top, bottom } }) })
+    padding = {
+      top: area.cy - area.h / 2 + (mode === 'chase' ? area.h * 0.36 : 0),
+      bottom: Math.max(0, canvas.clientHeight - (area.cy + area.h / 2)),
+    }
+  }
+  const viewCenterY = () => canvas.clientHeight / 2 + (padding.top - padding.bottom) / 2
+  const cameraTurn = vs => new THREE.Quaternion().setFromEuler(new THREE.Euler(-vs.rotationX * RADIANS, -vs.rotationOrbit * RADIANS, 0, 'YXZ'))
+
+  // The camera placed for viewState and the canvas's size. viewCount goes up whenever that changed, for what's cached
+  // on screen (onScreen).
+  let viewCount = 0, placedFor = ''
+  function placeCamera() {
+    if (!viewState) return
+    const width = Math.max(1, canvas.clientWidth), height = Math.max(1, canvas.clientHeight)
+    const key = [...viewState.target, viewState.rotationX, viewState.rotationOrbit, viewState.zoom, width, height, padding.top, padding.bottom].join()
+    if (key === placedFor) return
+    placedFor = key
+    viewCount++
+    const distance = height / (2 * Math.tan(FOV / 2 * RADIANS) * 2 ** viewState.zoom)
+    camera.quaternion.copy(cameraTurn(viewState))
+    camera.position.set(0, 0, distance).applyQuaternion(camera.quaternion).add(new THREE.Vector3(...viewState.target))
+    camera.updateMatrixWorld()
+    camera.aspect = width / height
+    camera.updateProjectionMatrix()
+    camera.projectionMatrix.elements[CENTER_SHIFT_Y] = (padding.top - padding.bottom) / height
+    camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert()
   }
   function setView(vs) {
-    const zoomed = vs.zoom !== viewState?.zoom
     viewState = aim(vs)
-    // the racers' lines scale with zoom (lineScale), so a zoom redraws them
-    deck.setProps(zoomed && lastV?.race ? { viewState, layers: layers(lastV) } : { viewState })
+    placeCamera()
+  }
+  // a change the viewer made: chase keeps its own heading, and a hover card belongs to the old view
+  function changeView(vs) {
+    setView({ ...vs, rotationOrbit: mode === 'chase' ? viewState.rotationOrbit : vs.rotationOrbit })
+    if (view().hover) onHover(null)
+    requestRender()
+  }
+  // vs moved so a point `dx`, `dy` pixels across the screen from it, at the target's distance, is where the target was
+  function panned(vs, dx, dy) {
+    const turn = cameraTurn(vs), metersPerPixel = 2 ** -vs.zoom
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(turn), up = new THREE.Vector3(0, 1, 0).applyQuaternion(turn)
+    const target = new THREE.Vector3(...vs.target).addScaledVector(right, dx * metersPerPixel).addScaledVector(up, -dy * metersPerPixel)
+    return { ...vs, target: target.toArray() }
+  }
+  // vs zoomed to `zoom` (clamped) about a screen point: what's under it, at the target's distance, stays under it
+  function zoomedAt(vs, x, y, zoom) {
+    zoom = clampZoom(zoom)
+    const grow = 2 ** (zoom - vs.zoom)
+    const dx = x - canvas.clientWidth / 2, dy = y - viewCenterY()
+    return { ...panned(vs, dx * (1 - 1 / grow), dy * (1 - 1 / grow)), zoom }
+  }
+  function zoomBy(f) {
+    if (viewState) changeView(zoomedAt(viewState, canvas.clientWidth / 2, viewCenterY(), viewState.zoom + Math.log2(f)))
   }
 
   // The racers' lines scale with zoom like the road does, so they don't swamp it zoomed out: the gray band around a path
   // is LINE_BAND_METERS across (narrower than the narrowest roads, ~10 m), at most its full LINE_BAND_PX up close and at
-  // least MIN_LINE_SCALE of every width far out. An orbit view draws 2^zoom pixels per meter.
+  // least MIN_LINE_SCALE of every width far out.
   const LINE_BAND_METERS = 4, LINE_BAND_PX = 14, MIN_LINE_SCALE = 0.25
   const lineScale = () => clamp(2 ** viewState.zoom * LINE_BAND_METERS / LINE_BAND_PX, MIN_LINE_SCALE, 1)
+  const drawnWidth = layer => (layer.scaled ? Math.max(1, layer.width * lineScale()) : layer.width)
 
   // ---------------------------------------------------------------- input
-  const DOUBLE_MS = 320, DOUBLE_MOVE = 40
+  const DOUBLE_MS = 320, DOUBLE_MOVE = 40, TAP_MOVE = 10
   const SKIP_ZONE = 1 / 6   // each side's double-tap skip zone, as a fraction of the map's width (the page's flash matches)
   const BADGE_R = 12
+  const PICK_PX = 8   // how near a line the pointer counts as on it
+  const ROTATE_PER_WIDTH = 180, TILT_PER_HEIGHT = 180   // degrees for a drag across the whole canvas
+  const WHEEL_SPEED = 0.01, WHEEL_LINE_PX = 40
   let lastTap = null, tapTimer = null
 
-  // The moment under a picked line: the closest spot on its run on screen, between points, not just at them. The run
-  // has SUB points a second, so a spot `along` (0..1) of the way through segment k is (start + k + along) / SUB samples in.
-  // Each run's points on screen, kept while the view stays the same (deck makes a new viewport whenever it changes), so
-  // a mouse moving along a line doesn't project its whole path again at every step.
-  let screenRuns = { viewport: null, runs: new WeakMap() }
-  function onScreen(run, viewport) {
-    if (screenRuns.viewport !== viewport) screenRuns = { viewport, runs: new WeakMap() }
+  // The moment under the pointer on a line: the closest spot on its run on screen, between points, not just at them.
+  // The run has SUB points a second, so a spot `along` (0..1) of the way through segment k is (start + k + along) / SUB
+  // samples in. Each run's points on screen, with their bounding box, are kept while the view stays the same, so a
+  // mouse moving along a line doesn't project its whole path again at every step.
+  let screenRuns = { count: -1, runs: new WeakMap() }
+  function onScreen(run) {
+    if (screenRuns.count !== viewCount) screenRuns = { count: viewCount, runs: new WeakMap() }
     let screen = screenRuns.runs.get(run)
-    if (!screen) screenRuns.runs.set(run, screen = run.path.map(p => viewport.project(p)))
+    if (!screen) {
+      const points = run.path.map(project), shown = points.filter(Boolean)
+      const xs = shown.map(p => p[0]), ys = shown.map(p => p[1])
+      screen = { points, left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) }
+      screenRuns.runs.set(run, screen)
+    }
     return screen
   }
-  function hitOf(info) {
-    const run = info.object
-    if (!run?.path || !lastV) return null
-    const screen = onScreen(run, info.viewport)
-    let bestSegment = 0, bestAlong = 0, bestDistance = Infinity
-    for (let k = 0; k + 1 < screen.length; k++) {
-      const [ax, ay] = screen[k], [bx, by] = screen[k + 1]
+  function nearestOnRun(run, x, y, reach) {
+    const { points, left, right, top, bottom } = onScreen(run)
+    if (x < left - reach || x > right + reach || y < top - reach || y > bottom + reach) return null
+    let best = null
+    for (let k = 0; k + 1 < points.length; k++) {
+      if (!points[k] || !points[k + 1]) continue
+      const [ax, ay] = points[k], [bx, by] = points[k + 1]
       const dx = bx - ax, dy = by - ay, lengthSquared = dx * dx + dy * dy
-      const along = lengthSquared ? clamp(((info.x - ax) * dx + (info.y - ay) * dy) / lengthSquared, 0, 1) : 0
-      const distance = (ax + along * dx - info.x) ** 2 + (ay + along * dy - info.y) ** 2
-      if (distance < bestDistance) { bestDistance = distance; bestSegment = k; bestAlong = along }
+      const along = lengthSquared ? clamp(((x - ax) * dx + (y - ay) * dy) / lengthSquared, 0, 1) : 0
+      const distance = Math.hypot(ax + along * dx - x, ay + along * dy - y)
+      if (distance <= reach && (!best || distance < best.distance)) best = { run, segment: k, along, distance }
     }
-    const T = lastV.race.T, samples = (run.start + bestSegment + bestAlong) / SUB, i = Math.floor(samples)
-    return { ri: run.ri, tt: T[i] + (samples - i) * ((T[i + 1] ?? T[i]) - T[i]) }
+    return best
   }
-  // a car's dot under the pointer is that racer now; it sits over the lines, so it wins over them
-  // (while the replay plays only the dots count: no line or marker is pickable then, see `pickable` in layers)
-  function dotOrLine(info) {
-    const dot = lastV && dots.findLast(d => Math.hypot(info.x - d.x, info.y - d.y) <= d.rad)
+  // the topmost pickable line within PICK_PX of its drawn edge at a point -> its moment, or null. None while the
+  // replay plays, or in the cars scene.
+  function lineHit(x, y) {
+    const v = lastV
+    if (!v?.race || v.playing || carsScene(v) || !viewState) return null
+    for (const layer of [...lineLayers].reverse()) {
+      if (!layer.pickable) continue
+      const reach = drawnWidth(layer) / 2 + PICK_PX
+      let best = null
+      for (const part of layer.parts) {
+        if (!part.visible) continue
+        for (const run of part.runs) {
+          const hit = nearestOnRun(run, x, y, reach)
+          if (hit && (!best || hit.distance < best.distance)) best = hit
+        }
+      }
+      if (!best) continue
+      const T = v.race.T, samples = (best.run.start + best.segment + best.along) / SUB, i = Math.floor(samples)
+      return { ri: best.run.ri, tt: T[i] + (samples - i) * ((T[i + 1] ?? T[i]) - T[i]) }
+    }
+    return null
+  }
+  // a car's dot under the pointer is that racer now; it sits over the markers and lines, so it wins over them
+  // (while the replay plays only the dots count)
+  function dotOrLine(x, y) {
+    const dot = lastV && dots.findLast(d => Math.hypot(x - d.x, y - d.y) <= d.rad)
     const slot = dot ? lastV.race.racers[dot.ri].slot : null
     if (slot !== hoveredSlot) {
       hoveredSlot = slot
       drawOverlay()   // starts it growing (or shrinking back), paused or not
     }
     // a reset marker (over the lines, under the dots): that racer at the moment it marks
-    const mark = !dot && info.object?.landing !== undefined ? info.object : null
+    const mark = !dot && !lastV?.playing ? marks.findLast(m => Math.hypot(x - m.x, y - m.y) <= m.rad)?.mark : null
     hoverMark(mark ? markKey(mark) : null)
-    return dot ? { ri: dot.ri, tt: lastV.t } : mark ? { ri: mark.ri, tt: mark.tt } : hitOf(info)
+    return dot ? { ri: dot.ri, tt: lastV.t } : mark ? { ri: mark.ri, tt: mark.tt } : lineHit(x, y)
   }
   function hoverMark(key) {
     if (key === hoveredMark) return
     hoveredMark = key
-    drawOverlay()   // the hover ring isn't drawn over a marker
-    if (!markFrame) stepMarks()
+    if (!markFrame) stepMarks()   // draws the overlay: the hover ring isn't drawn over a marker
   }
   // markers growing toward MARK_HOVER_SCALE or back to 1 over SPOTLIGHT_MS, like the car dots (stepDotScales), a frame at a time
   const markGrowth = new Map()   // markKey -> the size it's drawn at now, 1 = normal (absent)
@@ -304,7 +354,7 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
       else markGrowth.set(key, next)
       if (next !== target) moving = true
     }
-    if (lastV?.race) deck.setProps({ layers: layers(lastV) })
+    drawOverlay()
     markFrame = moving ? requestAnimationFrame(stepMarks) : 0
   }
 
@@ -325,80 +375,121 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     })
     return best
   }
-  const hitAt = info => (lastV && carsScene(lastV) ? carHit(info.x, info.y) : dotOrLine(info))
+  const hitAt = (x, y) => (lastV && carsScene(lastV) ? carHit(x, y) : dotOrLine(x, y))
 
-  const deck = new Deck({
-    canvas,
-    views: new PaddedOrbitView({ orbitAxis: 'Y', fovy: 35 }),
-    controller: { doubleClickZoom: false, inertia: false, keyboard: false },
-    pickingRadius: 8,
-    // on touch screens, at most 1.5 device pixels per CSS pixel: a 3x phone screen would draw 4x the pixels for
-    // little visible gain, and its GPU can't keep up; mouse-driven screens draw at their full resolution
-    useDevicePixels: matchMedia('(hover: none) and (pointer: coarse)').matches ? Math.min(devicePixelRatio || 1, 1.5) : true,
-    // fatal only when deck never got a GPU device (no WebGL); a later error (a layer's) is logged and drawing goes on
-    onError: err => {
-      console.error(err)
-      if (deck.device) return
-      failed = true
-      onError?.(err)
-    },
-    getCursor: ({ isDragging }) => (isDragging ? 'grabbing' : 'grab'),
-    onViewStateChange: ({ viewState: vs }) => {
-      setView({ ...viewState, ...vs, rotationOrbit: mode === 'chase' ? viewState.rotationOrbit : vs.rotationOrbit })
-      if (view().hover) onHover(null)   // a hover card belongs to the old view
-    },
-    onHover: (info, event) => {
-      if (event?.pointerType === 'touch') return
-      const onBadge = finishBadges.some(b => Math.hypot(info.x - b[0], info.y - b[1]) <= BADGE_R + 2)
-      canvas.title = onBadge ? 'Start / finish line' : ''
-      if (lastV && carsScene(lastV)) return   // the cars are hovered from the pointer (below)
-      const hit = onBadge ? null : dotOrLine(info)
-      if (hit || view().hover) onHover(hit, info.x, info.y)
-    },
-    // touch taps: a single tap waits until it can't be the first half of a double-tap
-    onClick: (info, event) => {
-      if (event.pointerType !== 'touch') return
-      const t = performance.now(), { x, y } = info
-      clearTimeout(tapTimer)
-      if (lastTap && t - lastTap.t < DOUBLE_MS && Math.hypot(x - lastTap.x, y - lastTap.y) < DOUBLE_MOVE) {
-        lastTap = null
-        onHover(null)
-        const f = x / canvas.clientWidth   // the skip zones are the outer SKIP_ZONE of each side; the rest plays / pauses
-        onDoubleTap(f < SKIP_ZONE ? 'left' : f > 1 - SKIP_ZONE ? 'right' : 'middle')
-        return
-      }
-      lastTap = { x, y, t }
-      const hit = hitAt(info)
-      tapTimer = setTimeout(() => onTap(hit, x, y), DOUBLE_MS)
-    },
-    onAfterRender: () => drawOverlay(),
+  function hover(x, y) {
+    const onBadge = finishBadges.some(b => Math.hypot(x - b[0], y - b[1]) <= BADGE_R + 2)
+    canvas.title = onBadge ? 'Start / finish line' : ''
+    const hit = onBadge ? null : hitAt(x, y)
+    if (hit || view().hover) onHover(hit, x, y)
+  }
+
+  // Drags: one pointer rotates (shift or the right button: pans); two fingers pinch-zoom and pan. A touch that hardly
+  // moved is a tap. `drag` holds where it started: { view, x, y, pan, pinch: { spread } | null, moved, touch }.
+  const pointers = new Map()   // pointerId -> [x, y] on the canvas
+  let drag = null
+  const pointOf = e => [e.offsetX, e.offsetY]
+  const middleOf = () => {
+    const [a, b] = pointers.values()
+    return { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, spread: Math.hypot(a[0] - b[0], a[1] - b[1]) }
+  }
+  function startDrag(e) {
+    if (pointers.size === 2) {
+      const middle = middleOf()
+      drag = { view: viewState, x: middle.x, y: middle.y, pinch: { spread: Math.max(1, middle.spread) }, moved: true, touch: true }
+    } else {
+      const [x, y] = pointOf(e)
+      drag = { view: viewState, x, y, pan: e.button === 2 || e.shiftKey, pinch: null, moved: false, touch: e.pointerType === 'touch' }
+    }
+  }
+  canvas.addEventListener('pointerdown', e => {
+    if (!viewState || pointers.size >= 2) return
+    canvas.setPointerCapture(e.pointerId)
+    pointers.set(e.pointerId, pointOf(e))
+    startDrag(e)
   })
-
-  // the cars scene has no deck layers to pick, so the cars are hovered from the pointer itself
   canvas.addEventListener('pointermove', e => {
-    if (e.pointerType === 'touch' || !lastV || !carsScene(lastV)) return
-    const hit = carHit(e.offsetX, e.offsetY)
-    canvas.title = ''
-    if (hit || view().hover) onHover(hit, e.offsetX, e.offsetY)
+    if (!pointers.has(e.pointerId)) {
+      if (e.pointerType !== 'touch' && !e.buttons) hover(e.offsetX, e.offsetY)
+      return
+    }
+    pointers.set(e.pointerId, pointOf(e))
+    if (drag.pinch) {
+      const middle = middleOf()
+      const zoomed = zoomedAt(drag.view, drag.x, drag.y, drag.view.zoom + Math.log2(middle.spread / drag.pinch.spread))
+      changeView(panned(zoomed, drag.x - middle.x, drag.y - middle.y))
+      return
+    }
+    const [x, y] = pointOf(e), dx = x - drag.x, dy = y - drag.y
+    if (!drag.moved && Math.hypot(dx, dy) < TAP_MOVE) return
+    if (!drag.moved) canvas.classList.add('dragging')
+    drag.moved = true
+    if (drag.pan) changeView(panned(drag.view, -dx, -dy))
+    else {
+      const { rotationX, rotationOrbit } = drag.view
+      changeView({
+        ...viewState,
+        rotationX: clampTilt(rotationX + dy / canvas.clientHeight * TILT_PER_HEIGHT),
+        rotationOrbit: rotationOrbit + dx / canvas.clientWidth * ROTATE_PER_WIDTH,
+      })
+    }
   })
-  canvas.addEventListener('pointerleave', () => { if (lastV && carsScene(lastV) && view().hover) onHover(null) })
+  function endPointer(e) {
+    if (!pointers.delete(e.pointerId)) return
+    const ended = drag
+    if (pointers.size === 1) {   // one finger of a pinch lifted: the other drags on from where it is
+      const [[x, y]] = pointers.values()
+      drag = { view: viewState, x, y, pan: false, pinch: null, moved: true, touch: true }
+      return
+    }
+    drag = null
+    canvas.classList.remove('dragging')
+    if (e.type === 'pointerup' && ended?.touch && !ended.moved) tap(e.offsetX, e.offsetY)
+  }
+  canvas.addEventListener('pointerup', endPointer)
+  canvas.addEventListener('pointercancel', endPointer)
+  // touch taps: a single tap waits until it can't be the first half of a double-tap
+  function tap(x, y) {
+    const t = performance.now()
+    clearTimeout(tapTimer)
+    if (lastTap && t - lastTap.t < DOUBLE_MS && Math.hypot(x - lastTap.x, y - lastTap.y) < DOUBLE_MOVE) {
+      lastTap = null
+      onHover(null)
+      const f = x / canvas.clientWidth   // the skip zones are the outer SKIP_ZONE of each side; the rest plays / pauses
+      onDoubleTap(f < SKIP_ZONE ? 'left' : f > 1 - SKIP_ZONE ? 'right' : 'middle')
+      return
+    }
+    lastTap = { x, y, t }
+    const hit = hitAt(x, y)
+    tapTimer = setTimeout(() => onTap(hit, x, y), DOUBLE_MS)
+  }
+  canvas.addEventListener('wheel', e => {
+    if (!viewState) return
+    e.preventDefault()
+    const delta = -e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_LINE ? WHEEL_LINE_PX : 1)
+    const scale = 2 / (1 + Math.exp(-Math.abs(delta * WHEEL_SPEED)))   // 1..2, more the harder the wheel turns
+    changeView(zoomedAt(viewState, e.offsetX, e.offsetY, viewState.zoom + Math.log2(delta < 0 ? 1 / scale : scale)))
+  }, { passive: false })
 
   // a mouse double-click on a line jumps to its moment
   canvas.addEventListener('dblclick', e => {
-    const hit = hitOf(deck.pickObject({ x: e.offsetX, y: e.offsetY, radius: 8 }) ?? {})
+    const hit = lineHit(e.offsetX, e.offsetY)
     if (hit) onLineJump(hit)
   })
-  canvas.addEventListener('pointerleave', () => {
+  canvas.addEventListener('pointerleave', e => {
+    if (e.pointerType === 'touch') return
     hoverMark(null)
-    if (hoveredSlot == null) return
-    hoveredSlot = null
-    drawOverlay()
+    if (hoveredSlot != null) {
+      hoveredSlot = null
+      drawOverlay()
+    }
+    if (view().hover) onHover(null)
   })
-  // right-drag pans (deck.gl's controller); no context menu, or it opens and takes the drag
+  // right-drag pans; no context menu, or it opens and takes the drag
   canvas.addEventListener('contextmenu', e => e.preventDefault())
   canvas.addEventListener('keydown', e => {
     if (!viewState) return
-    const tilt = d => setView({ ...viewState, rotationX: clamp(viewState.rotationX + d, 3, 89) })
+    const tilt = d => changeView({ ...viewState, rotationX: clampTilt(viewState.rotationX + d) })
     const keys = {
       ArrowUp: () => tilt(4.6),
       ArrowDown: () => tilt(-4.6),
@@ -410,13 +501,9 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     if (!act) return
     e.preventDefault()
     act()
-    if (view().hover) onHover(null)
   })
-  function zoomBy(f) {
-    if (viewState) setView({ ...viewState, zoom: clamp(viewState.zoom + Math.log2(f), viewState.minZoom, viewState.maxZoom) })
-  }
 
-  // ---------------------------------------------------------------- the paths (deck.gl layers)
+  // ---------------------------------------------------------------- the lines (three.js, over the land)
   // A racer's dense curve as runs between gaps, kept to the points `keep(j)` allows; each run remembers its first index.
   function runsOf(racer, ri, keep = () => true) {
     const out = []
@@ -431,15 +518,16 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
   // Is a racer's whole path drawn in gray? Focus/compare with Show (or Color) all laps, everyone else with
   // Inactive racer paths.
   const wholePath = (v, racer) => (racer.slot === v.focus || racer.slot === v.compare ? v.allLaps || v.highlightAll : v.inactivePaths)
-  // Is point j on the colored stretch? Every point with Color all laps on; otherwise the lap the racer is on at the
-  // replay time. A segment counts by either end, which keeps the line joined across the start/finish line -- unless
-  // its end is the plugin's sample exactly at the line (time into lap 0), so the lap starts and ends on the line.
-  function onLapPoint(v, racer) {
-    if (v.highlightAll) return () => true
-    const lap = lapAt(v.race, racer, v.t), rows = racer.rows
+  // Is point j on a lap? A segment counts by either end, which keeps the line joined across the start/finish line --
+  // unless its end is the plugin's sample exactly at the line (time into lap 0), so the lap starts and ends on the line.
+  function onLap(racer, lap) {
+    const rows = racer.rows
     const on = i => rows[i]?.lap === lap || (rows[i + 1]?.lap === lap && rows[i + 1].lap_time_ms !== 0)
     return j => (j > 0 && on(Math.floor((j - 1) / SUB))) || on(Math.floor(j / SUB))
   }
+  // Is point j on the colored stretch? Every point with Color all laps on; otherwise the lap the racer is on at the
+  // replay time.
+  const onLapPoint = (v, racer) => (v.highlightAll ? () => true : onLap(racer, lapAt(v.race, racer, v.t)))
 
   // the dashed ground ring under the track, for a sense of the plane while rotating: RING_DASHES dashes, each 60% of its
   // stretch of the circle
@@ -453,10 +541,114 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
   const MARK_RADIUS = 10, MARK_TEXT = 13, MARK_MIN_SCALE = 0.75
   const MARK_HOVER_SCALE = 1.6   // a hovered marker's size
 
-  // the cars scene's layers: none, always this same list, so deck doesn't take it for a change of layers every frame
-  const NO_LAYERS = []
-  function layers(v) {
-    if (carsScene(v)) return NO_LAYERS   // the cars scene has no lines or dots: nothing below is needed
+  // What's drawn, bottom first: [{ id, width (pixels), scaled (by lineScale), pickable, color: { name (a token), alpha
+  // (0..255, else the token's) } or ramp: { lo, hi } (tokens: each point colored between them by its value, see
+  // lineMaterial), parts: [{ runs, visible }] }] (see updateLines). Each part is a mesh, kept while its runs are the
+  // same; runs several layers draw (a lap's casing and its color) share one geometry.
+  let lineLayers = []
+  const layerMeshes = new Map()   // layer id -> { material, meshes: Map(runs -> mesh) }
+  const geometries = new Map()    // runs -> their LineSegmentsGeometry
+  // runs' segments, and their points' values (run.values, when they have them) in the color attribute's red channel
+  function geometryOf(runs) {
+    let geometry = geometries.get(runs)
+    if (geometry) return geometry
+    const positions = [], values = []
+    for (const run of runs) {
+      for (let k = 0; k + 1 < run.path.length; k++) {
+        positions.push(...run.path[k], ...run.path[k + 1])
+        if (run.values) values.push(run.values[k], 0, 0, run.values[k + 1], 0, 0)
+      }
+    }
+    geometry = new LineSegmentsGeometry().setPositions(positions)
+    if (values.length) geometry.setColors(values)
+    geometries.set(runs, geometry)
+    return geometry
+  }
+  // Painted in layer order over the land, none hiding another (no depth test or write). A ramp layer colors each point
+  // on the GPU, mixed between the ramp's ends (in sRGB, as CSS mixes) by its value over rampTop: a new darkest-color
+  // setting or theme just sets the uniforms.
+  function lineMaterial(layer) {
+    const material = new LineMaterial({ vertexColors: !!layer.ramp, transparent: true, depthTest: false, depthWrite: false })
+    if (!layer.ramp) return material
+    Object.assign(material.uniforms, { rampLo: { value: new THREE.Vector3() }, rampHi: { value: new THREE.Vector3() }, rampTop: { value: 1 } })
+    const rampColor = 'diffuseColor.rgb = sRGBTransferEOTF(vec4(mix(rampLo, rampHi, clamp(vColor.r / rampTop, 0.0, 1.0)), 1.0)).rgb;'
+    material.fragmentShader = 'uniform vec3 rampLo, rampHi;\nuniform float rampTop;\n' + material.fragmentShader.replace('#include <color_fragment>', rampColor)
+    return material
+  }
+  const srgbOf = name => rgba(token(name)).slice(0, 3).map(c => c / 255)
+  // rampTop: the value that gets a ramp's darkest color (scaleMax)
+  function showLines(layers, rampTop) {
+    lineLayers = layers
+    const ids = new Set(layers.map(layer => layer.id))
+    for (const [id, entry] of layerMeshes) {
+      if (ids.has(id)) continue
+      for (const mesh of entry.meshes.values()) linesScene.remove(mesh)
+      entry.material.dispose()
+      layerMeshes.delete(id)
+    }
+    layers.forEach((layer, order) => {
+      let entry = layerMeshes.get(layer.id)
+      if (!entry) layerMeshes.set(layer.id, entry = { material: lineMaterial(layer), meshes: new Map() })
+      const parts = new Map(layer.parts.filter(part => part.runs.length).map(part => [part.runs, part.visible]))
+      for (const [runs, mesh] of entry.meshes) {
+        if (parts.has(runs)) continue
+        linesScene.remove(mesh)
+        entry.meshes.delete(runs)
+      }
+      for (const [runs, visible] of parts) {
+        let mesh = entry.meshes.get(runs)
+        if (!mesh) {
+          entry.meshes.set(runs, mesh = new LineSegments2(geometryOf(runs), entry.material))
+          mesh.frustumCulled = false
+          linesScene.add(mesh)
+        }
+        mesh.visible = visible
+        mesh.renderOrder = order
+      }
+      const { material } = entry
+      if (layer.color) {
+        const [r, g, b, a] = rgba(token(layer.color.name))
+        material.color.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace)
+        material.opacity = (layer.color.alpha ?? a) / 255
+      } else {
+        material.uniforms.rampLo.value.fromArray(srgbOf(layer.ramp.lo))
+        material.uniforms.rampHi.value.fromArray(srgbOf(layer.ramp.hi))
+        material.uniforms.rampTop.value = rampTop
+      }
+    })
+    // the geometries no layer draws any more
+    const drawn = new Set(layers.flatMap(layer => layer.parts.map(part => part.runs)))
+    for (const [runs, geometry] of geometries) {
+      if (drawn.has(runs)) continue
+      geometry.dispose()
+      geometries.delete(runs)
+    }
+  }
+
+  // A colored racer's laps, built once per racer and coloring (trace mode): { all: the whole path's runs (for Color
+  // all laps), laps: Map(lap -> its runs) }, each run with its points' values (run.values). A new lap then only
+  // changes which of them are visible.
+  const lapSets = { compare: null, focus: null }   // role -> { inputs, all, laps }
+  function lapSetOf(v, role, ri) {
+    if (ri < 0) return null
+    const racer = v.race.racers[ri], inputs = [v.race, v.elevation, racer, v.traceMode]
+    if (sameInputs(inputs, lapSets[role]?.inputs)) return lapSets[role]
+    const val = i => { const s = racer.rows[i]; return s ? traceValue(v.traceMode, s) : null }
+    // each point's value, between its samples' (SUB points per sample)
+    const valued = runs => runs.map(run => ({
+      ...run,
+      values: run.path.map((_, k) => {
+        const j = run.start + k, i = Math.floor(j / SUB), va = val(i) ?? 0, vb = val(i + 1) ?? va
+        return va + (vb - va) * ((j % SUB) / SUB)
+      }),
+    }))
+    const lapNumbers = new Set(racer.rows.map(row => row?.lap))
+    const laps = new Map([...lapNumbers].map(lap => [lap, valued(runsOf(racer, ri, onLap(racer, lap)))]))
+    return (lapSets[role] = { inputs, all: valued(runsOf(racer, ri)), laps })
+  }
+
+  function updateLines(v) {
+    if (carsScene(v)) { lineLayers = []; return }   // the cars scene has no lines or dots: nothing below is needed
     const racers = v.race.racers
     // a racer's lines show unless hidden by the viewer, or the racer has quit by the replay time
     const quitBy = r => r.quitAt != null && v.t >= r.quitAt
@@ -471,27 +663,27 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     if (grayChanged) {
       grayInputs = gray
       grayRuns = racers.flatMap((r, ri) => (shown(r) && wholePath(v, r) ? runsOf(r, ri) : []))
+      ringRuns = groundRing(v.race.bounds)
     }
     // colored laps (compare first and wider, then focus on top and narrower, so the compare line rims the focus where
-    // they overlap): rebuilt when a lap changes or the coloring does
+    // they overlap): every lap built once (lapSetOf), the one the racer is on at the replay time shown, or with Color
+    // all laps the whole path
+    const lapParts = (role, ri) => {
+      const set = lapSetOf(v, role, ri)
+      if (!set) return []
+      const showing = shown(racers[ri]), lap = lapAt(v.race, racers[ri], v.t)
+      return [{ runs: set.all, visible: showing && v.highlightAll },
+              ...[...set.laps].map(([number, runs]) => ({ runs, visible: showing && !v.highlightAll && number === lap }))]
+    }
+    const compareParts = lapParts('compare', ci), focusParts = lapParts('focus', fi)
+    // a racer whose gray path is off keeps its wide gray border under the colored lap, so it stands out
+    const bordered = (parts, ri) => parts.map(part => ({ ...part, visible: part.visible && !wholePath(v, racers[ri]) }))
+    const borderParts = [...bordered(compareParts, ci), ...bordered(focusParts, fi)]
+    // the reset markers on the lines: again when a lap changes
     const lapOf = ri => (ri >= 0 ? lapAt(v.race, racers[ri], v.t) : null)
-    const lap = [lapOf(ci), lapOf(fi), v.traceMode, v.scaleMax, token('--ramp-hi'), token('--ramp2-hi')]
+    const lap = [lapOf(ci), lapOf(fi)]
     if (grayChanged || !sameInputs(lap, lapInputs)) {
       lapInputs = lap
-      const laps = [[ci, '--ramp2-lo', '--ramp2-hi', 8], [fi, '--ramp-lo', '--ramp-hi', 6]].filter(([ri]) => ri >= 0 && shown(racers[ri]))
-      lapRuns = laps.flatMap(([ri, lo, hi, width]) => {
-        const racer = racers[ri], lo4 = rgba(token(lo)), hi4 = rgba(token(hi))
-        const val = i => { const s = racer.rows[i]; return s ? traceValue(v.traceMode, s) : null }
-        return runsOf(racer, ri, onLapPoint(v, racer)).map(run => ({
-          ...run, width,
-          colors: run.path.map((_, k) => {
-            const j = run.start + k, i = Math.floor(j / SUB), va = val(i) ?? 0, vb = val(i + 1) ?? va
-            return mixRgba(lo4, hi4, Math.min(1, (va + (vb - va) * ((j % SUB) / SUB)) / v.scaleMax))
-          }),
-        }))
-      })
-      // a racer whose gray path is off keeps its wide gray border under the colored lap, so it stands out
-      borderRuns = lapRuns.filter(run => !wholePath(v, racers[run.ri]))
       // resets on the lines being drawn: where each car was taken from, and where it was put back
       resetMarks = racers.flatMap((r, ri) => {
         const whole = wholePath(v, r), colored = ri === ci || ri === fi
@@ -507,77 +699,23 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
       })
     }
 
-    const line = (id, data, props) => new PathLayer({
-      id, data, getPath: d => d.path, widthUnits: 'pixels', jointRounded: true, capRounded: true,
-      billboard: true,                       // each line faces the camera, so it keeps its width from any angle
-      // painted in layer order (no depth written, so lines don't hide each other)
-      parameters: { depthCompare: 'less-equal', depthWriteEnabled: false },
-      ...props,
-    })
-    // a racer's line: its widths scaled with zoom (lineScale), never under a pixel
-    const scale = lineScale()
-    const racerLine = (id, data, props) => line(id, data, { widthScale: scale, widthMinPixels: 1, ...props })
-    // While the replay plays nothing deck draws is pickable: lines and markers don't hover then (dotOrLine), and with no
-    // pickable layer deck skips its picking pass on every mouse move (redrawing every path to find the one under the
-    // pointer) while still reporting the pointer, so the dots, drawn on the overlay, keep hovering.
-    const pickable = !v.playing
-    const grid = rgba(token('--grid')), other = rgba(token('--other')), bg = rgba(token('--bg')), onOther = rgba(token('--on-other'))
-    // Reset markers, each racer's on top of their own line (which ends at the marker's edge, not across the R) and
-    // under every line drawn after it: where the car was taken from, a hollow ring with a gray R; where it was put back,
-    // the inverse, a gray disc with a white R.
-    // deck.gl draws a billboard's pixel size true only at the camera's focal distance (the orbit's center), scaled by
-    // that over the marker's own depth: from the low follow and chase cameras, a marker down the track (2-3x deeper
-    // than the car the camera orbits) shrinks to a speck. The shrink with depth is kept, but each marker is grown back
-    // to at least MARK_MIN_SCALE of its size; one nearer than the center, which deck grows, is held to its own size.
-    const vp = deck.getViewports()[0], m = vp?.viewProjectionMatrix
-    const depthScale = p => {
-      const depth = (m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15]) / vp.focalDistance
-      return Math.min(Math.max(1, MARK_MIN_SCALE * depth), depth)   // shown between MARK_MIN_SCALE and 1 of its size
-    }
-    const markScale = p => (m ? depthScale(p) : 1)
-    // the marker sizes follow the view: deck makes a new viewport whenever the view changes, so a count of those stands
-    // for it (instead of the whole matrix as text)
-    if (vp !== markViewport) { markViewport = vp; markViewCount++ }
-    const viewKey = markViewCount
-    // the hovered marker grows like a hovered car's dot (stepMarks)
-    const grown = d => markGrowth.get(markKey(d)) ?? 1
-    const growthKey = [...markGrowth].join()
-    const markers = (id, data) => [
-      new ScatterplotLayer({
-        id: `${id}-dots`, data, getPosition: d => d.p, radiusUnits: 'pixels', getRadius: d => MARK_RADIUS * markScale(d.p) * grown(d), billboard: true,
-        getFillColor: d => (d.landing ? other : bg), stroked: true, getLineColor: other, lineWidthUnits: 'pixels', getLineWidth: 2,
-        pickable, parameters: { depthCompare: 'always' },
-        updateTriggers: { getFillColor: [other, bg], getRadius: [viewKey, growthKey] },
-      }),
-      new TextLayer({
-        id: `${id}-r`, data, getPosition: d => d.p, getText: () => 'R', characterSet: ['R'], getSize: d => MARK_TEXT * markScale(d.p) * grown(d),
-        fontFamily: token('--body'), fontWeight: 700, getColor: d => (d.landing ? onOther : other), parameters: { depthCompare: 'always' },
-        updateTriggers: { getColor: [other, onOther], getSize: [viewKey, growthKey] },
-      }),
-    ]
-    const marksOf = ri => resetMarks.filter(m => m.ri === ri)
-    const lapRunsOf = ri => lapRuns.filter(run => run.ri === ri)
-    // on the land, the land is the ground; a track without one (a custom track) gets a ring for the plane instead
-    if (landShown) return racerLines()
-    return [
-      // the ring: the page's ink a little stronger than its --line rules (.3 vs .18)
-      line('ground-ring', groundRing(v.race.bounds), { getColor: rgba(token('--line')).with(3, 77), getWidth: 1, capRounded: false }),
-      ...racerLines(),
-    ]
-    // shortcut: no drop shadow under the colored laps (a translucent wide line darkens wherever it overlaps itself on
-    // the GPU); add one as a separate soft-edged layer if it's missed
-    function racerLines() { return [
-      racerLine('gray-band', grayRuns, { getColor: grid, getWidth: 14, pickable }),
-      racerLine('lap-border', borderRuns, { getColor: grid, getWidth: 14, pickable }),
-      racerLine('gray-line', grayRuns, { getColor: rgba(token('--other')), getWidth: 2.5 }),
-      ...markers('reset-others', resetMarks.filter(m => m.ri !== ci && m.ri !== fi)),
+    const COMPARE_WIDTH = 8, FOCUS_WIDTH = 6, CASING = 3
+    const grayParts = [{ runs: grayRuns, visible: true }]
+    const racerLayers = [
+      { id: 'gray-band', parts: grayParts, width: 14, scaled: true, color: { name: '--grid' }, pickable: true },
+      { id: 'lap-border', parts: borderParts, width: 14, scaled: true, color: { name: '--grid' }, pickable: true },
+      { id: 'gray-line', parts: grayParts, width: 2.5, scaled: true, color: { name: '--other' } },
       // both casings first, so the compare lap (wider) still rims the focus lap where they overlap
-      racerLine('lap-casing', lapRuns, { getColor: bg, getWidth: d => d.width + 3 }),
-      racerLine('lap-compare', lapRunsOf(ci), { getColor: d => d.colors, getWidth: d => d.width, pickable }),
-      ...markers('reset-compare', marksOf(ci)),
-      racerLine('lap-focus', lapRunsOf(fi), { getColor: d => d.colors, getWidth: d => d.width, pickable }),
-      ...markers('reset-focus', marksOf(fi)),
-    ] }
+      { id: 'casing-compare', parts: compareParts, width: COMPARE_WIDTH + CASING, scaled: true, color: { name: '--bg' } },
+      { id: 'casing-focus', parts: focusParts, width: FOCUS_WIDTH + CASING, scaled: true, color: { name: '--bg' } },
+      { id: 'lap-compare', parts: compareParts, width: COMPARE_WIDTH, scaled: true, ramp: { lo: '--ramp2-lo', hi: '--ramp2-hi' }, pickable: true },
+      { id: 'lap-focus', parts: focusParts, width: FOCUS_WIDTH, scaled: true, ramp: { lo: '--ramp-lo', hi: '--ramp-hi' }, pickable: true },
+    ]
+    // shortcut: no drop shadow under the colored laps; add one as a wider, soft layer under them if it's missed
+    // on the land, the land is the ground; a track without one (a custom track) gets a ring for the plane instead:
+    // the page's ink a little stronger than its --line rules (.3 vs .18)
+    const groundLayer = { id: 'ground-ring', parts: [{ runs: ringRuns, visible: true }], width: 1, color: { name: '--line', alpha: 77 } }
+    showLines(landShown ? racerLayers : [groundLayer, ...racerLayers], v.scaleMax)
   }
 
   // ---------------------------------------------------------------- the overlay (2D)
@@ -643,6 +781,37 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
       flag = { color: colors.ground, img }
     }
     if (flag.img.complete) ctx.drawImage(flag.img, x - 8.5, y - 8, 16, 16)
+  }
+
+  // Reset markers, a racer's focus and compare ones last: where the car was taken from, a hollow ring with a gray R;
+  // where it was put back, the inverse, a gray disc with a white R. Their size shrinks with distance past the orbit's
+  // center (they'd stay one size otherwise, crowding a low view down the track), to no less than MARK_MIN_SCALE; one
+  // nearer than the center is held to its own size.
+  function drawMarks(v, colors) {
+    marks = []
+    const cameraDistance = camera.position.distanceTo(scratch.set(...viewState.target))
+    const fi = v.race.racers.findIndex(r => r.slot === v.focus), ci = v.race.racers.findIndex(r => r.slot === v.compare)
+    const rank = m => (m.ri === fi ? 2 : m.ri === ci ? 1 : 0)
+    for (const mark of [...resetMarks].sort((a, b) => rank(a) - rank(b))) {
+      const p = project(mark.p)
+      if (!p) continue
+      const depth = -scratch.set(...mark.p).applyMatrix4(camera.matrixWorldInverse).z / cameraDistance
+      const size = clamp(1 / depth, MARK_MIN_SCALE, 1) * (markGrowth.get(markKey(mark)) ?? 1)
+      const rad = MARK_RADIUS * size
+      marks.push({ mark, x: p[0], y: p[1], rad })
+      ctx.beginPath()
+      ctx.arc(p[0], p[1], rad, 0, 7)
+      ctx.fillStyle = mark.landing ? colors.other : colors.ground
+      ctx.fill()
+      ctx.strokeStyle = colors.other
+      ctx.lineWidth = 2
+      ctx.stroke()
+      ctx.fillStyle = mark.landing ? token('--on-other') : colors.other
+      ctx.font = `700 ${MARK_TEXT * size}px ${colors.font}`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText('R', p[0], p[1] + 1)
+    }
   }
 
   // the spotlit racer's dot (hovered in the roster, or on the map) eases up to SPOTLIGHT_SCALE, and back down, over SPOTLIGHT_MS
@@ -750,35 +919,85 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.clearRect(0, 0, W, H)
     dots = []
+    marks = []
     const v = lastV
-    if (landShown) {
-      land.render(deck.getViewports()[0], { t: v.t, focus: v.focus, compare: v.compare, hidden: v.hiddenDots, cars: v.scene === 'cars', outlined: v.hover?.ri ?? null })
-    }
-    if (!v?.race || !deck.getViewports()[0]) return
+    if (!v?.race || !viewState) return
     ctx.lineJoin = ctx.lineCap = 'round'
+    const colors = { ground: token('--bg'), fg: token('--fg'), muted: token('--muted'), accent: token('--accent'), other: token('--other'), font: token('--body') }
     drawFinish()
+    if (!carsScene(v)) drawMarks(v, colors)
     // a marker is its own mark, and a hovered car in the cars scene has its outline (replayLand)
     if (v.hover && !hoveredMark && !carsScene(v)) ring(v, v.hover.ri, v.hover.tt, token('--fg'), false)
     for (const m of v.chartMarks ?? []) ring(v, m.ri, m.tt, token(m.color), true)
     // cars, focus and compare last so they sit on top
-    const colors = { ground: token('--bg'), fg: token('--fg'), muted: token('--muted'), accent: token('--accent'), other: token('--other'), font: token('--body') }
     stepDotScales(v)
     const rank = racer => (scaleOf(racer) > 1 ? 3 : racer.slot === v.focus ? 2 : racer.slot === v.compare ? 1 : 0)
     ;[...v.race.racers].sort((a, b) => rank(a) - rank(b)).forEach(racer => drawCar(v, racer, colors))
     for (const b of finishBadges) drawFinishBadge(colors, b)
   }
 
+  // ---------------------------------------------------------------- render
+  // The land (and its cars), the lines over it, then the overlay: all through the camera as placed now.
+  let frame = 0
+  const requestRender = () => { frame ||= requestAnimationFrame(render) }
+  const drawingSize = new THREE.Vector2()
+  function render() {
+    cancelAnimationFrame(frame)
+    frame = 0
+    if (failed) return
+    const pixelRatio = Math.min(devicePixelRatio || 1, MAX_PIXEL_RATIO)
+    if (renderer.getPixelRatio() !== pixelRatio) renderer.setPixelRatio(pixelRatio)
+    const width = Math.max(1, canvas.clientWidth), height = Math.max(1, canvas.clientHeight)
+    renderer.getSize(drawingSize)
+    if (drawingSize.x !== width || drawingSize.y !== height) renderer.setSize(width, height, false)
+    placeCamera()
+    renderer.autoClear = false   // one clear, then the land and the lines into the same frame
+    renderer.clear()
+    const v = lastV
+    if (v?.race && viewState) {
+      if (landShown) land.render(camera, { t: v.t, focus: v.focus, compare: v.compare, hidden: v.hiddenDots, cars: v.scene === 'cars', outlined: v.hover?.ri ?? null })
+      if (lineLayers.length) {
+        for (const layer of lineLayers) {
+          const { material } = layerMeshes.get(layer.id)
+          material.linewidth = drawnWidth(layer)
+          material.resolution.set(width, height)   // linewidth is in these pixels: CSS ones
+        }
+        renderer.render(linesScene, camera)
+      }
+    }
+    renderer.autoClear = true   // the land's own off-screen bakes (land.js's tire streaks) expect it
+    drawOverlay()
+  }
+
   // ---------------------------------------------------------------- draw
-  function draw() {
+  // What only the overlay shows: when nothing else changed (a hover moving, the roster's spotlight, a chart's marks,
+  // the labels and dots shown), the path scene redraws just the overlay, not the land and lines under it. Not the cars
+  // scene: its hovered car has an outline in the 3D scene.
+  const OVERLAY_ONLY = new Set(['hover', 'chartMarks', 'spotlight', 'labeled', 'hiddenDots', 'fmtSpeed', 'slipApprox'])
+  const AREA_KEYS = ['cx', 'cy', 'w', 'h']
+  let drawnHiddenLines = ''   // the hidden lines at the last full draw (the page keeps one Set, changed in place)
+  const onlyOverlayChanged = (v, before) => before?.race && !carsScene(v) && Object.keys(v).every(key => (
+    OVERLAY_ONLY.has(key) ||
+    (key === 'area' ? AREA_KEYS.every(k => v.area[k] === before.area[k])
+      : key === 'hiddenLines' ? [...v.hiddenLines].join() === drawnHiddenLines
+      : v[key] === before[key])))
+  // full: draw it all even if view() didn't change (a new camera mode, which isn't in it)
+  function draw(full = false) {
     const v = view()   // read in full, so the page's watchEffect sees every input
     if (failed) return
+    if (!full && onlyOverlayChanged(v, lastV)) {
+      lastV = v
+      drawOverlay()
+      return
+    }
     lastV = v
-    if (!v.race) { landShown = false; land?.hide(); deck.setProps({ layers: [] }); drawOverlay(); return }
+    drawnHiddenLines = [...v.hiddenLines].join()
+    if (!v.race) { landShown = false; land.hide(); showLines([]); render(); return }
     elevation = v.elevation
     setPadding(v.area)
-    landShown = !!(land && v.race.road && v.race.terrain)
+    landShown = !!(v.race.road && v.race.terrain)
     if (landShown) land.show({ race: v.race, elevation: v.elevation, dark: v.dark })
-    else land?.hide()
+    else land.hide()
     if (v.race !== race) {   // a new race: fresh camera on its track
       race = v.race
       finish = finishLine(v.race)
@@ -787,14 +1006,8 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
     } else if (mode !== 'free') {
       setView(viewState)   // follow / chase: the car moved
     }
-    deck.setProps({ layers: layers(v) })
-    // One render per change, deck's now: its onAfterRender draws the land and the overlay through the same camera (the
-    // cars move every frame). Drawing them here as well drew the land twice whenever deck also redrew on its own. The
-    // cars scene has no deck layers, so deck renders there only when it has something to redraw (a new view, the lines
-    // just gone): else the land and overlay are drawn straight away, sparing an empty render a frame.
-    if (!deck.isInitialized) drawOverlay()
-    else if (carsScene(v) && !deck.needsRedraw()) drawOverlay()
-    else deck.redraw('replay frame')
+    updateLines(v)
+    render()
   }
 
   return {
@@ -807,15 +1020,18 @@ export function createReplayMap(canvas, { view, onHover, onTap, onDoubleTap, onL
       if (m === 'chase') setView({ ...viewState, rotationX: CHASE_TILT, zoom: Math.max(viewState.zoom, baseZoom + CHASE_ZOOM) })   // low and close behind the car
       else if (was === 'chase') setView(homeView(lastV))
       else setView(viewState)
-      paddingKey = ''
-      draw()
+      draw(true)
     },
-    reset() { if (lastV?.race) setView(homeView(lastV)) },
-    // let go of the GPU: a browser allows only a few WebGL contexts at once, and each map holds two
+    reset() { if (lastV?.race) { setView(homeView(lastV)); requestRender() } },
+    // let go of the GPU: a browser allows only a few WebGL contexts at once
     dispose() {
+      if (failed && !renderer) return
       failed = true   // no more drawing
+      cancelAnimationFrame(frame)
       land?.dispose()
-      deck.finalize()
+      showLines([])
+      renderer?.dispose()
+      renderer?.forceContextLoss()
     },
   }
 }

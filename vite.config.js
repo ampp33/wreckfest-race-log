@@ -10,14 +10,13 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        // the replay's two 3D libraries in chunks of their own, apart from the page's code: they change only when the
-        // libraries are upgraded, so a site update leaves them cached in visitors' browsers
-        // Helpers both they and the rest of the site use (tslib's, Vite's own module preloader) get a small chunk of
-        // their own: left to rollup they'd land in the deck.gl chunk, and every page would load it for them.
+        // the replay's 3D library in a chunk of its own, apart from the page's code: it changes only when the library
+        // is upgraded, so a site update leaves it cached in visitors' browsers
+        // Helpers it and the rest of the site use (Vite's own module preloader) get a small chunk of their own: left
+        // to rollup they'd land in the three chunk, and every page would load it for them.
         manualChunks(id) {
           if (id.includes('/node_modules/three/')) return 'three'
-          if (/\/node_modules\/@(deck|luma|loaders|math|probe)\.gl\//.test(id)) return 'deckgl'
-          if (id.includes('/node_modules/tslib/') || id.includes('vite/preload-helper') || id.includes('commonjsHelpers')) return 'helpers'
+          if (id.includes('vite/preload-helper') || id.includes('commonjsHelpers')) return 'helpers'
         },
       },
     },

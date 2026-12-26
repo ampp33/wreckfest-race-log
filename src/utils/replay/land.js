@@ -7,7 +7,7 @@ import { TERRAIN_SURFACES } from '../raceReplay.js'
 import { roadGeometry, skirtGeometry, finishLine, makeWorld, boxCarGeometry, carMeshes } from './scene.js'
 import { roadRows, lerpPoint, SURFACE_STEP_METERS } from './course.js'
 import { acrossLimits, racingLine } from './racingLine.js'
-import { carGeometryByName } from './carModels.js'
+import { carGeometryByName } from './carShapes.js'
 
 const GRID_CELLS = 160               // land cells per side: fine, so its berms and jumps by the road show without zigzags
 const UNDER_ROAD_METERS = 0.15       // land under the road (drawn finer, on the same land) sits this much lower, so its

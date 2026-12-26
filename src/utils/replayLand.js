@@ -1,33 +1,24 @@
 // The race replay's landscape: the game's own land around the road, the road on it with its white edge lines and the
-// start/finish line, and the cars (replay/land.js, replay/scene.js) -- drawn by three.js on a canvas under
-// replayMap's deck.gl one, through deck's own camera, so the two line up and deck keeps the camera, the input and the
-// lines.
+// start/finish line, and the cars (replay/land.js, replay/scene.js) -- drawn with replayMap's three.js renderer, through
+// its camera, before the racers' lines go on top.
 //
-// createReplayLand(canvas) -> { show({ race, elevation, dark }), render(viewport, { t, focus, compare, hidden, cars, outlined }), carAt(x, y), dispose() }
-//   canvas   the canvas to draw on: deck's size, behind it
+// createReplayLand(renderer, host) -> { show({ race, elevation, dark }), render(camera, { t, focus, compare, hidden, cars, outlined }), carAt(x, y), hide(), dispose() }
+//   renderer the map's WebGLRenderer (with a stencil buffer, for carOutline); host: the element whose CSS tokens color it
 //   show     builds the scene for a race (which needs its road and land, race.road and race.terrain) in a theme, when
 //            either changed; a new elevation just stretches it (land.js's setElevation) and lifts the cars with it
-//   render   draws it through deck's viewport (its viewMatrix and projectionMatrix); focus, compare: slots, their
-//            cars in the page's --s1 and --s2; hidden: slots whose cars are hidden; cars: false hides them all;
-//            outlined: the index of the racer whose car gets an outline, or null
+//   render   draws it, without clearing first, through the map's camera (in map space, see replayMap's pos); focus,
+//            compare: slots, their cars in the page's --s1 and --s2; hidden: slots whose cars are hidden; cars: false
+//            hides them all; outlined: the index of the racer whose car gets an outline, or null
 //   carAt    the index of the racer whose car, as last drawn, is at a canvas point (CSS pixels), or null
-// Throws when the browser can't make a WebGL context.
 import * as THREE from 'three'
 import { buildCourse, carState } from './replay/course.js'
 import { makeWorld, readPalette, carTones, carOutline } from './replay/scene.js'
 import { buildLand, landCars } from './replay/land.js'
 
-const MAX_PIXEL_RATIO = 2
-// the camera's clip planes, scene meters: deck's own sit close around its lines and cut the land off past them
-const NEAR_METERS = 1, FAR_METERS = 30000
-// where a perspective matrix (a column-major 4×4 array) keeps its depth mapping: row 3, columns 3 and 4
-const DEPTH_SCALE = 10, DEPTH_OFFSET = 14
-
-export function createReplayLand(canvas) {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, stencil: true })   // stencil: for carOutline
-  renderer.setClearColor(0x000000, 0)   // see-through past the land's edge: the page's background shows
+export function createReplayLand(renderer, host) {
+  const canvas = renderer.domElement
   const camera = new THREE.PerspectiveCamera()
-  camera.matrixAutoUpdate = false   // set from deck's camera every frame
+  camera.matrixAutoUpdate = false   // set from the map's camera every frame
   let courseOf = { race: null, course: null }, shown = null   // shown: { race, elevation, theme, ctx, scene, land, roles, cars, outline }
 
   const pixelsHigh = () => Math.max(1, canvas.clientHeight)
@@ -64,10 +55,10 @@ export function createReplayLand(canvas) {
   }
   function build(race, theme, dark) {
     clear()
-    const style = getComputedStyle(canvas)
+    const style = getComputedStyle(host)
     if (courseOf.race !== race) courseOf = { race, course: buildCourse(race) }
     const course = courseOf.course, scene = new THREE.Scene()
-    const palette = readPalette(canvas, dark)
+    const palette = readPalette(host, dark)
     const ctx = { scene, camera, renderer, course, world: makeWorld(course, 1), palette, metersPerPixel }
     const land = buildLand(ctx)
     // the focus and compare racers' cars in their line colors, everyone else's in tones that stand off the road
@@ -78,21 +69,17 @@ export function createReplayLand(canvas) {
     shown = { race, elevation: 1, theme, ctx, scene, land, roles, cars: landCars(ctx, tone), outline: carOutline(ctx) }
   }
 
-  // deck's camera as three.js's, in the land's scene. Deck draws a game point (x, y, z) at (x, y·elevation, -z); the
-  // scene has it at world.point's (centered on the track, heights from its lowest point), the same but shifted by
-  // where the scene's origin is in deck's space.
-  function aim(viewport) {
+  // The map's camera in the land's scene. The map draws a game point (x, y, z) at (x, y·elevation, -z); the scene has
+  // it at world.point's (centered on the track, heights from its lowest point), the same but shifted by where the
+  // scene's origin is in map space.
+  function aim(mapCamera) {
     const { course, world } = shown.ctx
     const origin = world.ground(0, 0)
-    const sceneOriginInDeck = new THREE.Vector3(origin.x, course.lowestY * world.relief, -origin.z)
-    const cameraInDeck = new THREE.Matrix4().fromArray(viewport.viewMatrix).invert()
-    camera.matrix.makeTranslation(sceneOriginInDeck.negate()).multiply(cameraInDeck)
+    const sceneOriginInMap = new THREE.Vector3(origin.x, course.lowestY * world.relief, -origin.z)
+    camera.matrix.makeTranslation(sceneOriginInMap.negate()).multiply(mapCamera.matrixWorld)
     camera.updateMatrixWorld(true)
-    // deck's field of view and off-center shift, with the land's own depth range
-    camera.projectionMatrix.fromArray(viewport.projectionMatrix)
-    camera.projectionMatrix.elements[DEPTH_SCALE] = (FAR_METERS + NEAR_METERS) / (NEAR_METERS - FAR_METERS)
-    camera.projectionMatrix.elements[DEPTH_OFFSET] = 2 * FAR_METERS * NEAR_METERS / (NEAR_METERS - FAR_METERS)
-    camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert()
+    camera.projectionMatrix.copy(mapCamera.projectionMatrix)
+    camera.projectionMatrixInverse.copy(mapCamera.projectionMatrixInverse)
   }
 
   const raycaster = new THREE.Raycaster()
@@ -104,13 +91,9 @@ export function createReplayLand(canvas) {
     return nearest ? meshes.indexOf(nearest.object) : null
   }
 
-  function render(viewport, { t, focus, compare, hidden, cars, outlined }) {
-    const pixelRatio = Math.min(devicePixelRatio || 1, MAX_PIXEL_RATIO)
-    if (renderer.getPixelRatio() !== pixelRatio) renderer.setPixelRatio(pixelRatio)
-    const width = Math.max(1, canvas.clientWidth), height = pixelsHigh(), size = renderer.getSize(new THREE.Vector2())
-    if (size.x !== width || size.y !== height) renderer.setSize(width, height, false)
-    if (!shown || !viewport) { renderer.clear(); return }
-    aim(viewport)
+  function render(mapCamera, { t, focus, compare, hidden, cars, outlined }) {
+    if (!shown) return
+    aim(mapCamera)
     const { course, world } = shown.ctx
     Object.assign(shown.roles, { focus, compare })
     if (cars) {
@@ -124,11 +107,5 @@ export function createReplayLand(canvas) {
     renderer.render(shown.scene, camera)
   }
 
-  return {
-    show,
-    render,
-    carAt,
-    hide() { clear(); renderer.clear() },
-    dispose() { clear(); renderer.dispose(); renderer.forceContextLoss() },
-  }
+  return { show, render, carAt, hide: clear, dispose: clear }
 }
